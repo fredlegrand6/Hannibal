@@ -135,6 +135,18 @@ t('guest mode by hand: "Hannibal, demo mode" stays on with only Fred; "guest mod
   assert.strictEqual(g.isOn(2000), false);
 });
 
+t('"guest mode off" holds while the guests are still on camera; a new guest after a quiet spell turns it on again', () => {
+  const g = E.createGuestMode();
+  g.observe({ speaker: 'fred', othersInFrame: 1, now: 0 });
+  assert.strictEqual(g.isOn(0), true);
+  g.setManual(false, 1000);
+  for (let s = 2000; s < 10 * 60000; s += 5000) { g.observe({ speaker: 'other', othersInFrame: 1, now: s }); assert.strictEqual(g.isOn(s), false, `still off at ${s}`); }
+  // Guests gone: 3 min of only Fred, then someone new arrives.
+  const quiet = 10 * 60000 + 3 * 60000 + 1;
+  g.observe({ speaker: 'fred', othersInFrame: 0, now: quiet });
+  assert.strictEqual(g.observe({ speaker: 'other', now: quiet + 1000 }), 'on');
+});
+
 t('guest commands', () => {
   for (const s of ['Hannibal, demo mode', 'guest mode on', "I'm giving a demo", 'gastmodus aan', 'I have guests']) assert.strictEqual(E.guestCommand(s), 'on', s);
   for (const s of ['guest mode off', 'demo mode off', 'the demo is over', 'end guest mode', 'gastmodus uit', 'the guests are gone']) assert.strictEqual(E.guestCommand(s), 'off', s);
