@@ -848,8 +848,10 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       guestMode: inGuest,
       confidence,
     });
-    // In guest mode the wake word lets ONE line through, not a whole conversation.
-    if (inGuest && d.action === 'answer' && /wake word/.test(d.reason || '')) wokeAt = 0;
+    // In guest mode the wake word lets ONE line through, not a whole conversation:
+    // the first answered line uses it up, also when that line had his name in it.
+    // (A name-only "Hannibal?" sets a fresh wake window after this, in transcribeAndRespond.)
+    if (inGuest && d.action === 'answer' && wokeAt) wokeAt = 0;
     recordWho(transcript, d, spk, confidence);
     console.log('[who]', A.tagLine(d), `(${d.reason})`, JSON.stringify(transcript.slice(0, 80)));
     return d;
