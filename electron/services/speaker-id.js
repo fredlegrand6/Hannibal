@@ -1,19 +1,26 @@
 // SPEAKER ID — who is talking: Fred, someone else, or not sure.
 //
-// Fred enrols his voice once (a short guided round of five sentences, "Hannibal,
-// learn my voice"). Each sentence becomes a voiceprint (speaker-embed.py, an
-// ECAPA speaker model that runs on the Mac); their average is Fred's voice.
+// Fred enrols his voice once (a guided round of eight sentences in his four
+// languages, "Hannibal, learn my voice"). Each sentence becomes a voiceprint
+// (speaker-embed.py, an ECAPA speaker model that runs on the Mac); their average
+// is Fred's voice. A sentence that doesn't match the others (the TV talked over
+// it) is left out. "Hannibal, learn my voice better" adds a new round to the
+// samples he already has (up to MAX_SAMPLES), "learn my voice" starts over.
 // From then on every clip the speech server hears is compared with it:
 //   fred    — clearly Fred's voice            (with a confidence, e.g. 0.92)
 //   other   — clearly someone else (a guest, Robert, the TV, a call on speaker)
 //   unknown — too short to tell (a "yes", "ja"), in between, or not enrolled yet
-// "unknown" is treated like Fred everywhere, so before enrolment, and for short
-// answers, Hannibal behaves exactly as he did before.
+// Thresholds on the similarity with Fred's voice (cosine, ECAPA):
+//   ≥ FRED_SIM (0.45)  → fred       ≤ OTHER_SIM (0.25) → other
+//   in between         → unknown, why 'in between' (a medium score: counts as
+//                        Fred only with his name or the wake word, src/addressee.js)
+// "unknown" because the line is too short or nothing is learned yet is treated
+// like Fred, so before enrolment Hannibal behaves exactly as he did before.
 //
 // Stored locally, never on GitHub (data/ is committed, so it is NOT in data/):
 //   voiceprint  ~/Library/Application Support/Hannibal/voiceprint.json   (HANNIBAL_VOICEPRINT)
 //   recent tags ~/Library/Logs/Hannibal/who-said.log                     (HANNIBAL_WHO_LOG)
-// Tuning: HANNIBAL_SPEAKER_MID (similarity where fred/other meet, default 0.35),
+// Tuning: HANNIBAL_SPEAKER_FRED (default 0.45), HANNIBAL_SPEAKER_OTHER (0.25),
 //         HANNIBAL_SPEAKER_ID=0 turns tagging off (everything "unknown").
 'use strict';
 const fs = require('fs');
@@ -24,7 +31,9 @@ const { spawn } = require('child_process');
 const DIM = 192;
 const MIN_TAG_SECONDS = 1.0;      // shorter than this ("yes", "ja") → unknown
 const MIN_ENROL_SECONDS = 1.5;    // an enrolment sentence must be at least this long
-const MIN_ENROL_SAMPLES = 3;
+const MIN_ENROL_SAMPLES = 5;      // of the eight sentences, at least five good ones
+const MAX_SAMPLES = 40;           // "learn my voice better" keeps adding, up to this
+const OUTLIER_SIM = 0.5;          // an enrolment clip this far from the others is left out
 const PAD_SECONDS = 0.7;          // stt-server's toWav16k adds 0.4 s before + 0.3 s after
 const MAX_LOG_LINES = 2000;
 
@@ -36,6 +45,9 @@ const ENROL_SENTENCES = [
   'Goedemorgen Hannibal, zet de muziek wat zachter alsjeblieft.',
   'Bonjour, rappelle-moi d\'appeler Jean-Marc cet après-midi.',
   'Buenos días, ¿qué tiempo va a hacer hoy en Ibiza?',
+  'Hannibal, open Spotify and play something relaxed.',
+  'Kun je morgen om tien uur een afspraak met Robert in mijn agenda zetten?',
+  'Read me my last three emails, and tell me which one is the most urgent.',
 ];
 
 const defaultPrintFile = () => process.env.HANNIBAL_VOICEPRINT
@@ -63,13 +75,17 @@ function speechSeconds(wav) {
   return Math.max(0, (bytes - 44) / 32000 - PAD_SECONDS);
 }
 
-// Similarity with Fred's voice → how likely it is Fred (0..1), and the tag.
-// Measured on Fred's Mac 2026-11-22: Fred vs Fred ≈ 0.56 (two single clips),
-// other voices ≈ -0.08 … 0.21. The curve is centred between them.
-function classify(sim, { mid = Number(process.env.HANNIBAL_SPEAKER_MID) || 0.35, slope = 12 } = {}) {
+// Similarity with Fred's voice → the tag, and how sure (0..1).
+// Measured on Fred's Mac 2026-11-22: Fred vs Fred ≈ 0.56 (two single clips; a
+// clip against the averaged voiceprint scores higher), other voices ≈ -0.08 …
+// 0.21. fred from 0.45 up, other from 0.25 down, in between = unknown.
+const envNum = (k, d) => { const v = Number(process.env[k]); return process.env[k] != null && process.env[k] !== '' && !Number.isNaN(v) ? v : d; };
+const THRESHOLDS = () => ({ fredSim: envNum('HANNIBAL_SPEAKER_FRED', 0.45), otherSim: envNum('HANNIBAL_SPEAKER_OTHER', 0.25) });
+function classify(sim, { fredSim = THRESHOLDS().fredSim, otherSim = THRESHOLDS().otherSim, slope = 12 } = {}) {
+  const mid = (fredSim + otherSim) / 2;
   const pFred = 1 / (1 + Math.exp(-(sim - mid) * slope));
-  if (pFred >= 0.75) return { tag: 'fred', score: round2(pFred) };
-  if (pFred <= 0.25) return { tag: 'other', score: round2(1 - pFred) };
+  if (sim >= fredSim) return { tag: 'fred', score: round2(pFred) };
+  if (sim <= otherSim) return { tag: 'other', score: round2(1 - pFred) };
   return { tag: 'unknown', score: round2(Math.max(pFred, 1 - pFred)), why: 'in between' };
 }
 const round2 = (x) => Math.round(x * 100) / 100;
@@ -146,7 +162,7 @@ function createSpeakerId({
   log = (...a) => console.log('[speaker]', ...a),
 } = {}) {
   let print = null;
-  let enrol = null;                     // { samples: [emb], startedAt }
+  let enrol = null;                     // { samples: [emb], kept: n (from before), startedAt, sims: [] }
   let writes = 0;
 
   function loadPrint() {
@@ -163,8 +179,9 @@ function createSpeakerId({
       samples: print ? print.samples : 0,
       enrolledAt: print ? print.created : null,
       quality: print ? print.quality : null,
-      enrolling: enrol ? { count: enrol.samples.length, of: ENROL_SENTENCES.length } : null,
+      enrolling: enrol ? { count: enrol.samples.length - enrol.kept, of: ENROL_SENTENCES.length, adding: enrol.kept > 0 } : null,
       sentences: ENROL_SENTENCES,
+      thresholds: THRESHOLDS(),
     };
   }
 
@@ -181,34 +198,65 @@ function createSpeakerId({
     return { ...classify(sim), sim: round2(sim) };
   }
 
-  function enrolStart() { enrol = { samples: [], startedAt: now().toISOString() }; return { ok: true, sentences: ENROL_SENTENCES }; }
+  // { add: true } keeps the samples he already has ("learn my voice better").
+  function enrolStart({ add = false } = {}) {
+    const old = add && print ? (Array.isArray(print.embeddings) && print.embeddings.length ? print.embeddings : [print.centroid]) : [];
+    enrol = { samples: old.slice(-MAX_SAMPLES), kept: Math.min(old.length, MAX_SAMPLES), startedAt: now().toISOString(), sims: [] };
+    return { ok: true, sentences: ENROL_SENTENCES, adding: enrol.kept > 0, have: enrol.kept };
+  }
 
   async function enrolAdd(wav) {
     if (!enrol) enrolStart();
+    const count = () => enrol.samples.length - enrol.kept;
     const secs = speechSeconds(wav);
-    if (secs < MIN_ENROL_SECONDS) return { ok: false, why: 'too short', seconds: round2(secs), count: enrol.samples.length };
+    if (secs < MIN_ENROL_SECONDS) return { ok: false, why: 'too short', seconds: round2(secs), count: count() };
     let emb = null;
     try { emb = embed ? await embed(wav) : null; } catch (_) { emb = null; }
-    if (!emb) return { ok: false, why: 'voice model not available', count: enrol.samples.length };
+    if (!emb) return { ok: false, why: 'voice model not available', count: count() };
+    // How well this sentence matches what he has so far (logged, for tuning).
+    const sim = enrol.samples.length ? round2(cosine(emb, mean(enrol.samples))) : null;
     enrol.samples.push(emb);
-    return { ok: true, seconds: round2(secs), count: enrol.samples.length, of: ENROL_SENTENCES.length };
+    enrol.sims.push(sim);
+    log(`enrol sentence ${count()}: ${round2(secs)} s${sim != null ? `, match with the others ${sim}` : ''}`);
+    return { ok: true, seconds: round2(secs), sim, count: count(), of: ENROL_SENTENCES.length };
   }
 
   function enrolFinish() {
-    if (!enrol || enrol.samples.length < MIN_ENROL_SAMPLES) {
-      return { ok: false, why: `need at least ${MIN_ENROL_SAMPLES} good sentences`, count: enrol ? enrol.samples.length : 0 };
+    const fresh = enrol ? enrol.samples.length - enrol.kept : 0;
+    if (!enrol || fresh < MIN_ENROL_SAMPLES) {
+      return { ok: false, why: `need at least ${MIN_ENROL_SAMPLES} good sentences`, count: fresh };
     }
-    const centroid = mean(enrol.samples);
-    const sims = enrol.samples.map((s) => cosine(s, centroid));
+    // Leave out a clip that doesn't sound like the rest (someone else talked
+    // over it): compare each one with the average of all the OTHER clips.
+    let samples = enrol.samples.slice();
+    const dropped = [];
+    if (samples.length >= 3) {
+      const keep = samples.filter((s, i) => {
+        const others = samples.filter((_, j) => j !== i);
+        const sim = cosine(s, mean(others));
+        if (sim < OUTLIER_SIM) { dropped.push(round2(sim)); return false; }
+        return true;
+      });
+      if (keep.length >= MIN_ENROL_SAMPLES) samples = keep;
+      else return { ok: false, why: "the sentences don't sound like one voice (a noisy room, or someone talking over you?)", count: fresh, dropped };
+    }
+    samples = samples.slice(-MAX_SAMPLES);
+    const centroid = mean(samples);
+    const sims = samples.map((s) => cosine(s, centroid));
     const quality = round2(sims.reduce((a, b) => a + b, 0) / sims.length);
-    const next = { version: 1, model: 'speechbrain/spkrec-ecapa-voxceleb', created: now().toISOString(), samples: enrol.samples.length, quality, centroid: centroid.map((x) => Math.round(x * 1e5) / 1e5) };
+    const r5 = (v) => v.map((x) => Math.round(x * 1e5) / 1e5);
+    const next = {
+      version: 2, model: 'speechbrain/spkrec-ecapa-voxceleb', created: now().toISOString(),
+      samples: samples.length, quality, worst: round2(Math.min(...sims)), dropped: dropped.length,
+      centroid: r5(centroid), embeddings: samples.map(r5),
+    };
     try {
       fs.mkdirSync(path.dirname(printFile), { recursive: true });
       fs.writeFileSync(printFile, JSON.stringify(next));
     } catch (e) { return { ok: false, why: `could not save: ${e.message}` }; }
     print = next; enrol = null;
-    log(`Fred's voice learned from ${next.samples} sentences (match ${quality})`);
-    return { ok: true, samples: next.samples, quality };
+    log(`Fred's voice learned from ${next.samples} sentences (match ${quality}, worst ${next.worst}${dropped.length ? `, left out ${dropped.length} that didn't match: ${dropped.join(', ')}` : ''})`);
+    return { ok: true, samples: next.samples, quality, worst: next.worst, dropped: dropped.length };
   }
 
   function enrolCancel() { enrol = null; return { ok: true }; }
@@ -227,8 +275,13 @@ function createSpeakerId({
       action: clean(d.action, 10) || 'silent',
       why: clean(d.why, 120),
     };
-    if (d.lang) e.lang = clean(d.lang, 5);
+    if (d.lang) e.lang = clean(d.lang, 12);
     if (d.sim != null) e.sim = Number(d.sim);
+    if (d.reason) e.reason = clean(d.reason, 120);
+    if (d.confidence) e.confidence = clean(d.confidence, 8);
+    if (d.guestMode != null) e.guestMode = !!d.guestMode;
+    if (d.speakerWhy) e.speakerWhy = clean(d.speakerWhy, 30);
+    if (d.heardAs) e.heardAs = clean(d.heardAs, 20);
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
       fs.appendFileSync(logFile, JSON.stringify(e) + '\n');
@@ -248,14 +301,18 @@ function createSpeakerId({
     } catch (_) {}
     items = items.slice(-Math.max(1, Math.min(200, Number(n) || 20)));
     const by = (k, v) => items.filter((x) => x[k] === v).length;
-    const summary = items.length
+    const notLearned = items.filter((x) => x.speakerWhy === 'not enrolled').length;
+    let summary = items.length
       ? `Last ${items.length} lines: ${by('speaker', 'fred')} Fred, ${by('speaker', 'other')} someone else, ${by('speaker', 'unknown')} not sure; `
-        + `answered ${by('action', 'answer') + by('action', 'brief')}, stayed quiet on ${by('action', 'silent')}.`
+        + `answered ${by('action', 'answer') + by('action', 'brief')}, stayed quiet on ${by('action', 'silent')}, dropped ${by('action', 'drop')} (other language or background noise)`
+        + `${items.some((x) => x.guestMode) ? `; guest mode was on for ${items.filter((x) => x.guestMode).length}` : ''}.`
       : 'No lines tagged yet.';
-    return { ok: true, enrolled: !!print, summary, tags: items };
+    if (!print) summary += " Fred's voice is NOT learned yet, so every line is \"not sure\": say \"Hannibal, learn my voice\".";
+    else if (notLearned) summary += ` ${notLearned} of these were before his voice was learned.`;
+    return { ok: true, enrolled: !!print, samples: print ? print.samples : 0, quality: print ? print.quality : null, thresholds: THRESHOLDS(), summary, tags: items };
   }
 
   return { status, tag, enrolStart, enrolAdd, enrolFinish, enrolCancel, forget, record, recent, printFile, logFile };
 }
 
-module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, ENROL_SENTENCES, MIN_TAG_SECONDS, MIN_ENROL_SECONDS };
+module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, THRESHOLDS, ENROL_SENTENCES, MIN_TAG_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };

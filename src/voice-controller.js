@@ -220,6 +220,11 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   let turnWho = null;            // this turn's who/for-me decision (null = typed or unknown)
   let speakerEnrolled = false;   // Fred's voice learned? (asked from the speech server)
   let enrolState = null;         // { step, ok } while "learn my voice" runs
+  // Guest mode (src/ears.js): on by itself when a second voice is heard or
+  // someone else is on camera, off after a few minutes of only Fred; also
+  // "Hannibal, demo mode". Then he only answers his name, the wake word, or a
+  // reply to the question he just asked.
+  const guestMode = window.Ears ? window.Ears.createGuestMode({ offAfterMs: Number(cfg.guestOffMs) || undefined }) : null;
   function updateLanguage(text) {
     const detected = detectLanguage(text);
     const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
@@ -795,7 +800,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   const sttCode = () => (cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto'));
   // ── WHO IS TALKING / IS IT FOR ME (src/addressee.js, speaker-id.js) ──
   // → the decision, or null when switched off (HANNIBAL_ADDRESSEE=0).
-  function decideWho(transcript, spk, uttCode, fromBarge) {
+  function decideWho(transcript, spk, uttCode, fromBarge, confidence) {
     if (!window.Addressee || cfg.addressee === false) return null;
     const A = window.Addressee;
     const now = Date.now();
@@ -804,22 +809,49 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // so that line itself is not counted as a language switch.
     const nextLang = A.nextReplyLanguage(replyLanguage, transcript, spk && spk.tag);
     if (nextLang !== replyLanguage) { console.log(`[lang] reply language ${replyLanguage} → ${nextLang} (Fred asked)`); replyLanguage = nextLang; }
+    // Guest mode: a second voice (or someone else on camera) turns it on.
+    if (guestMode) {
+      const ev = guestMode.observe({ speaker: spk && spk.tag, othersInFrame: cfg.guestCamera === false ? 0 : roomOthers, now });
+      if (ev) console.warn(`[who] guest mode ${ev}${ev === 'on' ? ` (${guestMode.state(now).why}): only "Hannibal", the wake word or a reply to my question now` : ' (only Fred for a while)'}`);
+    }
+    const inGuest = !!(guestMode && guestMode.isOn(now));
     const inConv = !!(lastSpokeAt && now - lastSpokeAt < fu);
+    const mentionsName = !!(window.NameGate && window.NameGate.mentionsName(transcript));
+    const wake = !!(wokeAt && now - wokeAt < fu) || fromBarge;
+    const pending = !!(pendingConfirmation || teachState || confirmInFlight);
+    const repliesToQuestion = inConv && lastAssistantAsked;
+    const lang = uttCode || LANG_CODE[detectLanguage(transcript)] || null;
+    // TV / game audio: a short unsure fragment, a few words in another language,
+    // or only noises. Dropped before anything else (always-listen only: when
+    // Fred opened the mic himself, the line is his).
+    if (continuousListen && !fromBarge && window.Ears) {
+      const bg = window.Ears.backgroundFragment({ text: transcript, confidence, lang, convLanguage: replyLanguage, mentionsName, wake, pending, repliesToQuestion });
+      if (bg.drop) {
+        const d = { addressed: 'no', score: 0, action: 'drop', why: 'background', reason: `dropped: ${bg.reason}`, speaker: (spk && spk.tag) || 'unknown', speakerScore: Number(spk && spk.score) || 0, asFred: false, guest: false, guestMode: inGuest, replyLanguage, lang: A.FROM_CODE[lang] || lang };
+        recordWho(transcript, d, spk, confidence);
+        console.log('[who]', A.tagLine(d), d.reason, JSON.stringify(transcript.slice(0, 80)));
+        return d;
+      }
+    }
     const d = A.decide({
       text: transcript,
       speaker: spk,
       enrolled: speakerEnrolled,
-      mentionsName: !!(window.NameGate && window.NameGate.mentionsName(transcript)),
-      wake: !!(wokeAt && now - wokeAt < fu) || fromBarge,
-      pending: !!(pendingConfirmation || teachState || confirmInFlight),
-      repliesToQuestion: inConv && lastAssistantAsked,
+      mentionsName,
+      wake,
+      pending,
+      repliesToQuestion,
       inConversation: inConv || !continuousListen,
-      lang: uttCode || LANG_CODE[detectLanguage(transcript)] || null,
+      lang,
       replyLanguage,
       othersInFrame: roomOthers,
+      guestMode: inGuest,
+      confidence,
     });
-    recordWho(transcript, d, spk);
-    console.log('[who]', A.tagLine(d), JSON.stringify(transcript.slice(0, 80)));
+    // In guest mode the wake word lets ONE line through, not a whole conversation.
+    if (inGuest && d.action === 'answer' && /wake word/.test(d.reason || '')) wokeAt = 0;
+    recordWho(transcript, d, spk, confidence);
+    console.log('[who]', A.tagLine(d), `(${d.reason})`, JSON.stringify(transcript.slice(0, 80)));
     return d;
   }
   // How many people besides Fred the camera saw a moment ago (refreshed in the background).
@@ -827,9 +859,11 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   setInterval(async () => {
     try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; } catch (_) { roomOthers = 0; }
   }, 1500);
-  function recordWho(text, d, spk) {
+  // One line per heard utterance in who-said.log (tool voice.who): speaker
+  // score, addressed score, language, guest mode, and why it was answered or not.
+  function recordWho(text, d, spk, confidence) {
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, lang: d.lang && window.Addressee.CODE[d.lang] }) })
+      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang) }) })
       .catch(() => {});
   }
   async function refreshSpeakerStatus() {
@@ -841,15 +875,17 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // says each one back, and the five clips become Fred's voiceprint (stored on
   // the Mac only). "Cancel" stops it; doing it again replaces the old one.
   const ENROL_CANCEL = /^(?:cancel|stop|never ?mind|forget it|annuleer|stop maar|laat maar|annule|arrête|cancela|para)\b/i;
-  async function startEnrolment() {
+  async function startEnrolment({ add = false } = {}) {
     emitModel('system');
     setPhase('thinking');
     let st = null;
-    try { st = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/start`, { method: 'POST' })).json(); } catch (_) {}
+    try { st = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/start${add ? '?add=1' : ''}`, { method: 'POST' })).json(); } catch (_) {}
     if (!st || !st.ok || !Array.isArray(st.sentences)) { await speakLine("I can't learn your voice right now: my ears aren't answering."); restOrRearm(); return; }
     if (st.modelReady === false) { await speakLine("I can't learn your voice right now: the voice model didn't load. It's in my log."); restOrRearm(); return; }
     enrolState = { step: 0, ok: 0, tries: 0, sentences: st.sentences };
-    await speakLine(`Let's learn your voice. I'll say ${st.sentences.length} short sentences. After each one, say it back to me in your normal voice. Say cancel to stop.`);
+    await speakLine(st.adding
+      ? `Let's sharpen how I know your voice. I'll say ${st.sentences.length} short sentences; say each one back in your normal voice, from where you usually sit. Say cancel to stop.`
+      : `Let's learn your voice. I'll say ${st.sentences.length} short sentences. After each one, say it back to me in your normal voice, from where you usually sit, with the TV off. Say cancel to stop.`);
     await enrolPrompt();
   }
   async function enrolPrompt() {
@@ -863,7 +899,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // Cancel? (quick look at the words first)
     let words = '';
     try {
-      const r = await fetch(`${cfg.whisperUrl}/transcribe?language=auto&hint=en`, { method: 'POST', body: blob });
+      const r = await fetch(`${cfg.whisperUrl}/transcribe?language=auto&hint=en&foreign=redo`, { method: 'POST', body: blob });
       words = (((await r.json()) || {}).transcript || '').trim();
     } catch (_) {}
     if (ENROL_CANCEL.test(words.replace(/^[\s,.!?]+/, ''))) {
@@ -884,8 +920,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     let f = null;
     try { f = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/finish`, { method: 'POST' })).json(); } catch (_) {}
     await refreshSpeakerStatus();
-    if (f && f.ok) await speakLine(`Done. I know your voice now, from ${f.samples} sentences. When someone else talks, I'll know it's not you.`);
-    else await speakLine("That didn't work: I need at least three clear sentences. Say \"Hannibal, learn my voice\" to try again.");
+    if (f && f.ok) await speakLine(`Done. I know your voice now, from ${f.samples} sentences${f.dropped ? `; I left out ${f.dropped} that didn't sound like you` : ''}. When someone else talks, I'll know it's not you.`);
+    else if (f && /one voice/.test(f.why || '')) await speakLine("That didn't work: the sentences didn't sound like one voice. Try again somewhere quiet: say \"Hannibal, learn my voice\".");
+    else await speakLine("That didn't work: I need at least five clear sentences. Say \"Hannibal, learn my voice\" to try again.");
     restOrRearm();
   }
   async function forgetVoice() {
@@ -902,7 +939,8 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     const tags = (j && j.tags) || [];
     if (!j || !j.ok) { await speakLine("I can't read my log of who I heard right now."); startListening({ conversation: true }); return; }
     const last = tags.filter((x) => x.action === 'silent').slice(-1)[0];
-    let line = `${speakerEnrolled ? 'I know your voice.' : "I haven't learned your voice yet."} ${j.summary}`;
+    let line = `${speakerEnrolled ? 'I know your voice.' : "I haven't learned your voice yet."} ${j.summary.replace(/ Fred's voice is NOT learned yet.*$/, '')}`;
+    if (guestMode && guestMode.isOn()) line += ' Guest mode is on: I only answer when you say my name.';
     if (last) line += ` The last line I kept quiet on: "${String(last.text).slice(0, 60)}", ${last.speaker === 'other' ? 'someone else' : last.speaker === 'fred' ? 'you' : 'not sure who'}, ${last.why}.`;
     await speakLine(line);
     startListening({ conversation: true });
@@ -927,16 +965,17 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       confidence = (j && j.confidence) || null;
       spk = (j && j.speaker) || null;
       uttCode = (j && j.language) || null;
+      if (j && j.dropped === 'language') console.warn(`[who] dropped: heard as ${j.heardAs}, not one of Fred's languages`);
     } catch (e) {
       console.warn('[voice] whisper failed', e);
     }
-    if (!transcript) { restOrRearm(); return; }   // empty STT (silence/noise) → back to the open mic
+    if (!transcript) { restOrRearm(); return; }   // empty STT (silence/noise/another language) → back to the open mic
     transcript = fixTranscript(transcript);
     // "Hannibal" is the wake word: in always-listen mode, outside a conversation,
     // only answer when he hears his name (src/name-gate.js). On top of that
     // (src/addressee.js): WHO is talking (Fred / someone else / not sure) and
     // whether the line is meant for him. Side-talk → silent, only logged.
-    const who = decideWho(transcript, spk, uttCode, heardText != null);
+    const who = decideWho(transcript, spk, uttCode, heardText != null, confidence);
     if (continuousListen && window.NameGate) {
       const gate = window.NameGate.decide(transcript, {
         lastSpokeAt, wokeAt,
@@ -945,7 +984,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         enabled: cfg.nameGate !== false,
       });
       lastHeardAnyAt = Date.now();   // Fred is talking (maybe to someone else): not a gap for a nudge
-      if (who && who.action === 'silent' && cfg.nameGate !== false) {
+      if (who && (who.action === 'silent' || who.action === 'drop') && cfg.nameGate !== false) {
         console.warn('[who] not for me, staying quiet:', window.Addressee.tagLine(who), JSON.stringify(transcript));
         restOrRearm(); return;
       }
@@ -1134,7 +1173,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // freshest read on Fred's mood when downstream LLM calls fire. Saved to
     // disk on transition (no-op writes for stable neutral state).
     // ...but never from a garbled, unsure or tiny line ("Mm", "No, there's no way").
-    const moodOk = !turnWho || (turnWho.action === 'answer' && turnWho.speaker !== 'other');   // never from a guest or an unsure line
+    const moodOk = !turnWho || (turnWho.action === 'answer' && turnWho.asFred);   // never from a guest or an unsure line
     if (moodOk && (!window.SttGuard || window.SttGuard.shouldReadMood(transcript, turnConfidence))) updateMood(transcript);
     // Same idea for language — detect on every utterance so ctxPreamble can
     // tell the LLM which language to reply in. No disk persistence: language
@@ -1155,11 +1194,22 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     {
       const v = String(transcript || '').toLowerCase();
       const LEARN = /\b(?:learn|enrol+|re-?enrol+|re-?learn|train on|teach you|memori[sz]e|record)\b.{0,15}\bmy voice\b|\bleer mijn stem\b|\bapprends? ma voix\b|\baprende mi voz\b/;
+      const BETTER = /\bmy voice\b.{0,12}\b(?:better|again|more)\b|\b(?:improve|sharpen|add to)\b.{0,12}\bmy voice\b|\bleer mijn stem beter\b/;
       const FORGET = /\b(?:forget|delete|remove|wipe)\b.{0,10}\bmy voice(?:print)?\b|\bvergeet mijn stem\b|\boublie ma voix\b|\bolvida mi voz\b/;
       const WHO = /\bwho (?:did you|have you|was it you) (?:just )?hear(?:d)?\b|\bwho (?:was|is) (?:that )?talking\b|\b(?:voice|speaker) tags\b|\bdo you (?:know|recogni[sz]e) my voice\b|\bwhy did you (?:answer|reply to|respond to) that\b/;
       if (LEARN.test(v) || FORGET.test(v)) {
-        if (turnWho && turnWho.speaker === 'other') { emitModel('system'); await speakLine('Only Fred can change that.'); startListening({ conversation: true }); return true; }
-        if (LEARN.test(v)) await startEnrolment(); else await forgetVoice();
+        if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); startListening({ conversation: true }); return true; }
+        if (LEARN.test(v)) await startEnrolment({ add: speakerEnrolled && BETTER.test(v) }); else await forgetVoice();
+        return true;
+      }
+      // "Hannibal, demo mode" / "guest mode off" (src/ears.js)
+      const gc = guestMode && window.Ears ? window.Ears.guestCommand(v) : null;
+      if (gc && (!turnWho || turnWho.asFred)) {
+        guestMode.setManual(gc === 'on');
+        console.warn(`[who] guest mode ${gc} (Fred asked)`);
+        emitModel('system');
+        await speakLine(gc === 'on' ? "Guest mode on. I'll only answer when you say my name." : 'Guest mode off.');
+        startListening({ conversation: true });
         return true;
       }
       if (WHO.test(v)) { await whoDidYouHear(); return true; }
@@ -2778,7 +2828,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
 
     // Store the exchange — fire-and-forget so it never delays the next turn.
     // (not when the ears were unsure: a misheard line must not become a memory)
-    const whoOk = !turnWho || (turnWho.speaker !== 'other' && turnWho.action === 'answer');
+    const whoOk = !turnWho || (turnWho.asFred && turnWho.action === 'answer');
     if (qdrantReady && whoOk && reply && reply.trim() && (!window.SttGuard || window.SttGuard.shouldRemember(confidence))) {
       const exchange = `Fred said: ${transcript}\nHannibal replied: ${reply}`;
       storeMemory(exchange, cfg.ollamaUrl, { type: 'conversation' }).catch(() => {});
@@ -3607,7 +3657,7 @@ RULES:
         // Dutch "ja" or a French "oui" isn't forced into English spelling.
         const code = cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto');
         try {
-          const r = await fetch(`${cfg.whisperUrl}/transcribe?language=${code}&hint=${LANG_CODE[currentLanguage] || 'en'}`, { method: 'POST', body: blob });
+          const r = await fetch(`${cfg.whisperUrl}/transcribe?language=${code}&hint=${LANG_CODE[currentLanguage] || 'en'}&foreign=redo`, { method: 'POST', body: blob });
           const j = await r.json();
           // A clearly different voice (a guest, the TV) cannot say yes for Fred:
           // treated as no answer, so he asks again. Short "yes"/"ja" clips are

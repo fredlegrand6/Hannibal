@@ -23,7 +23,7 @@
 //
 // Who is talking (speaker-id.js), same server:
 //   GET  /speaker/status          enrolled? how many sentences, the sentences to read
-//   POST /speaker/enrol/start     begin (or redo) learning Fred's voice
+//   POST /speaker/enrol/start     begin (or redo) learning Fred's voice; ?add=1 adds to the voice he has
 //   POST /speaker/enrol/sample    one recorded sentence (audio body)
 //   POST /speaker/enrol/finish    save the voiceprint      POST /speaker/enrol/cancel
 //   POST /speaker/forget          delete the voiceprint
@@ -49,9 +49,15 @@ const PROMPT = process.env.HANNIBAL_STT_PROMPT ||
   'Hannibal, Fred, Mandy, Gaian, Jay, Robert, Jean-Marc, Revalis, Spotify, play, pause, volume, reminder, calendar, WhatsApp, Claude Code.';
 const filter = require('./stt-filter');
 const ALLOWED_LANGS = new Set(['auto', 'en', 'nl', 'fr', 'de', 'es', 'it', 'pt']);
-// The languages Fred speaks. On 'auto', Whisper may only pick one of these: a
-// guess outside them (Icelandic, Chinese, Korean... from an accent or a noisy
-// room) is redone in the most likely of these. HANNIBAL_STT_LANGS=en,nl,fr,es
+// The languages Fred speaks. On 'auto', Whisper may only pick one of these.
+// LANGUAGE LOCK (1 Dec 2026): a line Whisper hears as another language
+// (Icelandic from the TV or a game, Chinese, Korean...) is DROPPED, not redone
+// in one of Fred's languages: redoing it turned TV audio into English
+// sentences that reached Hannibal ("Hvað er nýtt man?" was logged as English).
+// It is still redone once, only to look for his name: a line that says
+// "Hannibal" is kept (an accent can fool Whisper's language guess).
+// HANNIBAL_STT_FOREIGN=redo brings back the old "redo and keep".
+// HANNIBAL_STT_LANGS=en,nl,fr,es
 const FRED_LANGS = () => String(process.env.HANNIBAL_STT_LANGS || 'en,nl,fr,es')
   .split(',').map((x) => x.trim().toLowerCase()).filter((x) => ALLOWED_LANGS.has(x) && x !== 'auto');
 
@@ -92,6 +98,21 @@ function cleanTranscript(text) {
     .trim();
   if (/^(?:thank you\.?|thanks for watching!?|you|\.+)$/i.test(t)) t = '';   // classic silence hallucinations
   return t;
+}
+
+// The name, the same way the renderer hears it (src/name-gate.js).
+const NameGate = require('../../src/name-gate');
+
+const YESNO = /^(?:[\s,.!?]*(?:yes|yeah|yep|no|nope|ja|jawel|jazeker|nee|neen|oui|ouais|non|si|sí|ok|okay|oké|klopt|precies|correct|vale|claro|d'accord|bien sûr|go ahead|doe maar)[\s,.!?]*){1,3}$/i;
+
+// A line heard as another language: keep it or drop it?
+//   → { keep, reason }   (reason goes to the drop log and to voice.who)
+function languageLock({ detected, redoText, firstText = '', mode = process.env.HANNIBAL_STT_FOREIGN }) {
+  if (String(mode || '').toLowerCase() === 'redo') return { keep: true, reason: 'old behaviour (HANNIBAL_STT_FOREIGN=redo)' };
+  if (NameGate.mentionsName(`${firstText} ${redoText || ''}`)) return { keep: true, reason: `heard as ${detected}, but it has his name` };
+  // A bare "ja" / "oui" / "sí" is often guessed as German or Afrikaans: still an answer.
+  if (YESNO.test(String(redoText || '').trim())) return { keep: true, reason: `heard as ${detected}, but it is a yes/no` };
+  return { keep: false, reason: `heard as ${detected || 'another language'}, not one of Fred's languages` };
 }
 
 // ── the engine (whisper.cpp server, model stays loaded) ──
@@ -182,6 +203,7 @@ async function transcribe(audio, language, hint, deps = {}) {
   const toWav = deps.toWav || toWav16k;
   const infer = deps.inference || inference;
   const drop = deps.logDrop || filter.logDrop;
+  const foreignMode = deps.foreignMode !== undefined ? deps.foreignMode : process.env.HANNIBAL_STT_FOREIGN;
   const t0 = Date.now();
   const wav = await toWav(audio);
   if (wav.length < 16000 + 22400) return { text: '', ms: Date.now() - t0 };     // < ~0.5 s of audio
@@ -191,24 +213,33 @@ async function transcribe(audio, language, hint, deps = {}) {
   const who = deps.speaker !== undefined ? deps.speaker : (deps.inference ? null : getSpeaker());
   const whoP = who ? who.tag(wav).catch(() => ({ tag: 'unknown', score: 0, why: 'error' })) : Promise.resolve(null);
   if (!deps.inference && !(await waitEngine())) throw new Error('speech engine not ready');
-  let j; let used = language;
+  let j; let used = language; let foreign = null;
   if (language !== 'auto') {
     j = await infer(wav, language, true);
   } else {
-    const allowed = FRED_LANGS();
+    const allowed = deps.allowed || FRED_LANGS();
     j = await infer(wav, 'auto', true);
     const detected = j.detected_language || j.language;
     const redo = allowed.length ? pickLanguage(detected, j.language_probabilities, allowed, hint) : null;
     if (redo) {
-      log(`heard as "${detected}", not one of Fred's languages: redoing in ${redo}`);
+      const heardAs = String(detected || '').toLowerCase();
+      const first = filter.judge(j, { clean: cleanTranscript, prompt: PROMPT }).text;
       j = await infer(wav, redo, true);
+      const lock = languageLock({ detected: heardAs, firstText: first, redoText: filter.judge(j, { clean: cleanTranscript, prompt: PROMPT }).text, mode: foreignMode });
+      log(`heard as "${detected}", not one of Fred's languages: ${lock.keep ? `kept (${lock.reason}), redone in ${redo}` : 'dropped'}`);
+      if (!lock.keep) {
+        const spk = await whoP;
+        drop({ reason: 'language', detail: lock.reason, text: first });
+        return { text: '', ms: Date.now() - t0, dropped: 'language', heardAs, heardText: first, speaker: spk || undefined };
+      }
+      foreign = heardAs;
     }
     used = redo || detected || 'auto';
   }
   const v = filter.judge(j, { clean: cleanTranscript, prompt: PROMPT });
   for (const d of v.dropped) drop(d);
   const spk = await whoP;
-  return { text: v.text, confidence: v.confidence, ms: Date.now() - t0, language: used, speaker: spk || undefined, dropped: !v.text && v.dropped.length ? v.dropped[0].reason : undefined };
+  return { text: v.text, confidence: v.confidence, ms: Date.now() - t0, language: used, heardAs: foreign || undefined, speaker: spk || undefined, dropped: !v.text && v.dropped.length ? v.dropped[0].reason : undefined };
 }
 
 // /speaker/* routes. deps lets the tests use a fake speaker store and no ffmpeg.
@@ -224,7 +255,7 @@ function speakerRoute(req, res, url, send, deps = {}) {
     if (p === '/speaker/enrol/start') {
       // Load the voice model first (the very first time it is downloaded, ~80 MB).
       const ready = deps.speaker ? true : (embedder ? await embedder.ready() : false);
-      return send(200, { ...who.enrolStart(), modelReady: ready });
+      return send(200, { ...who.enrolStart({ add: url.searchParams.get('add') === '1' }), modelReady: ready });
     }
     if (p === '/speaker/enrol/cancel') return send(200, who.enrolCancel());
     if (p === '/speaker/enrol/finish') return send(200, who.enrolFinish());
@@ -259,13 +290,22 @@ function createServer() {
     let language = (url.searchParams.get('language') || 'en').toLowerCase().trim();
     if (!ALLOWED_LANGS.has(language)) language = 'en';
     const hint = (url.searchParams.get('hint') || '').toLowerCase().trim();
+    // ?foreign=redo: the yes/no gate and enrolment want words, not the language lock.
+    const foreignMode = url.searchParams.get('foreign') === 'redo' ? 'redo' : undefined;
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {
       try {
-        const { text, ms, language: used, confidence, dropped, speaker: spk } = await transcribe(Buffer.concat(chunks), language, hint);
-        log(`✅ Transcript (${ms} ms, ${used || language}, ${confidence || dropped || 'empty'}${spk ? `, ${spk.tag} ${spk.score}` : ''}): "${text}"`);
-        send(200, { success: true, transcript: text, confidence: confidence || null, dropped: dropped || null, language: used || null, speaker: spk || null });
+        const { text, ms, language: used, confidence, dropped, speaker: spk, heardAs, heardText } = await transcribe(Buffer.concat(chunks), language, hint, foreignMode ? { foreignMode } : {});
+        log(`✅ Transcript (${ms} ms, ${used || language}, ${confidence || dropped || 'empty'}${spk ? `, ${spk.tag} ${spk.score}${spk.sim != null ? ` sim ${spk.sim}` : ''}` : ''}): "${text}"`);
+        // A line dropped by the language lock still shows up in voice.who.
+        if (dropped === 'language') {
+          try {
+            getSpeaker().record({ text: heardText || '', speaker: spk ? spk.tag : 'unknown', speakerScore: spk ? spk.score : 0, sim: spk && spk.sim, speakerWhy: spk && spk.why,
+              addressed: 'no', addressedScore: 0, action: 'drop', why: 'language lock', reason: `dropped: heard as ${heardAs}, not EN/NL/FR/ES`, heardAs, lang: heardAs });
+          } catch (_) {}
+        }
+        send(200, { success: true, transcript: text, confidence: confidence || null, dropped: dropped || null, language: used || null, heardAs: heardAs || null, speaker: spk || null });
       } catch (e) {
         log('❌', e.message);
         send(500, { success: false, error: e.message });
@@ -282,4 +322,4 @@ if (require.main === module) {
   process.stdout.on('error', () => {}); process.stderr.on('error', () => {});
 }
 
-module.exports = { pickModel, cleanTranscript, pickLanguage, transcribe, speakerRoute, PROMPT };
+module.exports = { pickModel, cleanTranscript, pickLanguage, languageLock, transcribe, speakerRoute, PROMPT };

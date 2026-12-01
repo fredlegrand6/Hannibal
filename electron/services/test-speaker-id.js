@@ -5,7 +5,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createSpeakerId, classify, cosine, speechSeconds, ENROL_SENTENCES } = require('./speaker-id');
+const { createSpeakerId, classify, cosine, speechSeconds, ENROL_SENTENCES, MIN_ENROL_SAMPLES } = require('./speaker-id');
 const stt = require('./stt-server');
 
 let n = 0;
@@ -30,6 +30,13 @@ t('similarity → fred / other / unknown with a score', () => {
   assert.strictEqual(classify(0.05).tag, 'other');
   assert.strictEqual(classify(0.21).tag, 'other');
   assert.strictEqual(classify(0.35).tag, 'unknown');
+  // The chosen thresholds (1 Dec 2026): fred from 0.45, other up to 0.25.
+  assert.strictEqual(classify(0.45).tag, 'fred');
+  assert.strictEqual(classify(0.44).tag, 'unknown');
+  assert.strictEqual(classify(0.44).why, 'in between');
+  assert.strictEqual(classify(0.26).tag, 'unknown');
+  assert.strictEqual(classify(0.25).tag, 'other');
+  assert.strictEqual(classify(0.5, { fredSim: 0.55, otherSim: 0.3 }).tag, 'unknown', 'tunable');
   assert.ok(Math.abs(cosine([1, 0], [1, 0]) - 1) < 1e-9);
   assert.strictEqual(cosine([1, 0], [0, 1]), 0);
   assert.ok(Math.abs(speechSeconds(wav(0, 2)) - 2) < 0.01);
@@ -41,30 +48,65 @@ t('before enrolment every line is "unknown" (Hannibal behaves as before)', async
   assert.deepStrictEqual(await s.tag(wav(0, 3)), { tag: 'unknown', score: 0, why: 'not enrolled' });
 });
 
-t('guided enrolment: five sentences, too-short ones refused, voiceprint saved locally', async () => {
+t('guided enrolment: eight sentences, at least five good ones, too-short ones refused, voiceprint saved locally', async () => {
   const s = make();
-  assert.strictEqual(ENROL_SENTENCES.length, 5);
+  assert.strictEqual(ENROL_SENTENCES.length, 8);
+  assert.strictEqual(MIN_ENROL_SAMPLES, 5);
   s.enrolStart();
   const short = await s.enrolAdd(wav(0, 0.8));
   assert.strictEqual(short.ok, false); assert.strictEqual(short.why, 'too short');
-  assert.strictEqual(s.enrolFinish().ok, false, 'needs at least 3 good sentences');
   for (let i = 0; i < 4; i++) assert.ok((await s.enrolAdd(wav(i % 2, 2.5))).ok);
-  assert.strictEqual(s.status().enrolling.count, 4);
+  assert.strictEqual(s.enrolFinish().ok, false, 'needs at least 5 good sentences');
+  const fifth = await s.enrolAdd(wav(0, 2.5));
+  assert.ok(fifth.ok && typeof fifth.sim === 'number' && fifth.sim > 0.9, JSON.stringify(fifth));   // match score logged
+  assert.strictEqual(s.status().enrolling.count, 5);
   const f = s.enrolFinish();
-  assert.ok(f.ok, JSON.stringify(f)); assert.strictEqual(f.samples, 4);
+  assert.ok(f.ok, JSON.stringify(f)); assert.strictEqual(f.samples, 5);
   assert.ok(fs.existsSync(s.printFile));
   const saved = JSON.parse(fs.readFileSync(s.printFile, 'utf8'));
   assert.strictEqual(saved.centroid.length, 192);
+  assert.strictEqual(saved.embeddings.length, 5, 'the separate samples are kept, so he can add to them later');
   assert.ok(!s.printFile.includes(`${path.sep}data${path.sep}`), 'never in data/ (that folder goes to GitHub)');
   // A restart reads it back.
   const again = make({ printFile: s.printFile });
   assert.strictEqual(again.status().enrolled, true);
 });
 
+t('enrolment leaves out a sentence the TV talked over', async () => {
+  const s = make();
+  s.enrolStart();
+  for (let i = 0; i < 5; i++) await s.enrolAdd(wav(i % 2, 2.5));
+  await s.enrolAdd(wav(9, 2.5));                        // someone else
+  const f = s.enrolFinish();
+  assert.ok(f.ok, JSON.stringify(f));
+  assert.strictEqual(f.samples, 5); assert.strictEqual(f.dropped, 1);
+  assert.strictEqual((await s.tag(wav(9, 2.5))).tag, 'other');
+});
+
+t('enrolment refuses a round that is not one voice', async () => {
+  const s = make();
+  s.enrolStart();
+  for (const w of [0, 9, 20, 30, 40, 50]) await s.enrolAdd(wav(w, 2.5));
+  const f = s.enrolFinish();
+  assert.strictEqual(f.ok, false); assert.ok(/one voice/.test(f.why), f.why);
+  assert.strictEqual(s.status().enrolled, false);
+});
+
+t('"learn my voice better" adds to the samples he has', async () => {
+  const s = make();
+  s.enrolStart(); for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2)); s.enrolFinish();
+  const st = s.enrolStart({ add: true });
+  assert.strictEqual(st.adding, true); assert.strictEqual(st.have, 5);
+  for (let i = 0; i < 5; i++) await s.enrolAdd(wav(1, 2));
+  assert.strictEqual(s.status().enrolling.count, 5);
+  const f = s.enrolFinish();
+  assert.ok(f.ok, JSON.stringify(f)); assert.strictEqual(f.samples, 10);
+});
+
 t('after enrolment: Fred → fred, another voice → other, a short "yes" → unknown', async () => {
   const s = make();
   s.enrolStart();
-  for (let i = 0; i < 3; i++) await s.enrolAdd(wav(0, 2));
+  for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2));
   s.enrolFinish();
   const fred = await s.tag(wav(1, 2.5));
   assert.strictEqual(fred.tag, 'fred', JSON.stringify(fred));
@@ -81,15 +123,15 @@ t('no voice model on the Mac → unknown, never an error', async () => {
   const r = await s.enrolAdd(wav(0, 2));
   assert.strictEqual(r.ok, false); assert.strictEqual(r.why, 'voice model not available');
   const s2 = make();
-  s2.enrolStart(); for (let i = 0; i < 3; i++) await s2.enrolAdd(wav(0, 2)); s2.enrolFinish();
+  s2.enrolStart(); for (let i = 0; i < 5; i++) await s2.enrolAdd(wav(0, 2)); s2.enrolFinish();
   const broken = make({ printFile: s2.printFile, embed: async () => { throw new Error('boom'); } });
   assert.strictEqual((await broken.tag(wav(0, 2))).tag, 'unknown');
 });
 
 t('re-enrol replaces the old voice; forget deletes it', async () => {
   const s = make();
-  s.enrolStart(); for (let i = 0; i < 3; i++) await s.enrolAdd(wav(0, 2)); s.enrolFinish();
-  s.enrolStart(); for (let i = 0; i < 3; i++) await s.enrolAdd(wav(9, 2)); s.enrolFinish();
+  s.enrolStart(); for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2)); s.enrolFinish();
+  s.enrolStart(); for (let i = 0; i < 5; i++) await s.enrolAdd(wav(9, 2)); s.enrolFinish();
   assert.strictEqual((await s.tag(wav(9, 2))).tag, 'fred');
   s.forget();
   assert.strictEqual(s.status().enrolled, false);
@@ -105,7 +147,13 @@ t('recent tags for debugging: what was heard, who, for me?, what he did', () => 
   assert.strictEqual(r.tags.length, 3);
   assert.strictEqual(r.tags[1].speaker, 'other');
   assert.strictEqual(r.tags[1].action, 'silent');
-  assert.strictEqual(r.summary, 'Last 3 lines: 1 Fred, 1 someone else, 1 not sure; answered 2, stayed quiet on 1.');
+  assert.ok(r.summary.startsWith('Last 3 lines: 1 Fred, 1 someone else, 1 not sure; answered 2, stayed quiet on 1, dropped 0'), r.summary);
+  assert.ok(/NOT learned yet/.test(r.summary), 'says plainly when his voice is not learned');
+  s.record({ text: 'Hvað er nýtt man?', speaker: 'unknown', action: 'drop', reason: 'heard as icelandic, not one of his languages', heardAs: 'icelandic', confidence: 'medium', guestMode: true, addressed: 'no' });
+  const d = s.recent(1).tags[0];
+  assert.strictEqual(d.action, 'drop'); assert.strictEqual(d.heardAs, 'icelandic'); assert.strictEqual(d.guestMode, true);
+  assert.ok(/icelandic/.test(d.reason));
+  assert.deepStrictEqual(s.recent(1).thresholds, { fredSim: 0.45, otherSim: 0.25 });
 });
 
 t('speech server: every transcript carries the speaker tag', async () => {
@@ -120,6 +168,38 @@ t('speech server: every transcript carries the speaker tag', async () => {
   assert.strictEqual(r.text, 'Muy bien, gracias.');
   assert.deepStrictEqual(r.speaker, { tag: 'other', score: 0.88, sim: 0.1 });
   assert.strictEqual(r.language, 'es');
+});
+
+t('language lock: a line heard as Icelandic (TV, a game) is dropped, not redone into English', async () => {
+  const loud = Buffer.alloc(44 + 32000 * 3);
+  for (let i = 44; i < loud.length - 1; i += 2) loud.writeInt16LE(Math.round(Math.sin(i / 9) * 9000), i);
+  const drops = [];
+  const calls = [];
+  const engine = (auto, redo) => async (_w, lang) => {
+    calls.push(lang);
+    const text = lang === 'auto' ? auto : redo;
+    return { text, detected_language: lang === 'auto' ? 'icelandic' : lang, segments: [{ text, avg_logprob: -0.3, no_speech_prob: 0.02 }] };
+  };
+  const base = { toWav: async () => loud, speaker: { tag: async () => ({ tag: 'unknown', score: 0, why: 'not enrolled' }) }, logDrop: (d) => drops.push(d), allowed: ['en', 'nl', 'fr', 'es'], foreignMode: '' };
+  const r = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: engine('Hvað er nýtt man?', 'What is new, man?') });
+  assert.strictEqual(r.text, '');
+  assert.strictEqual(r.dropped, 'language');
+  assert.strictEqual(r.heardAs, 'icelandic');
+  assert.strictEqual(r.heardText, 'Hvað er nýtt man?');
+  assert.ok(drops.some((d) => d.reason === 'language' && /icelandic/.test(d.detail)), JSON.stringify(drops));
+  // …but a line with his name in it is kept (an accent can fool the language guess).
+  const k = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: engine('Hannibal, wat is de tijd', 'Hannibal, what time is it?') });
+  assert.strictEqual(k.text, 'Hannibal, what time is it?');
+  assert.strictEqual(k.heardAs, 'icelandic');
+  // Fred's own languages pass untouched, no second pass.
+  calls.length = 0;
+  const nl = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: async () => ({ text: 'Zet de muziek zachter.', detected_language: 'dutch', segments: [{ text: 'Zet de muziek zachter.', avg_logprob: -0.2, no_speech_prob: 0.01 }] }) });
+  assert.strictEqual(nl.text, 'Zet de muziek zachter.');
+  assert.strictEqual(nl.language, 'dutch');
+  // HANNIBAL_STT_FOREIGN=redo: the old behaviour.
+  const old = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, foreignMode: 'redo', inference: engine('Hún er hann.', 'She is him.') });
+  assert.strictEqual(old.text, 'She is him.');
+  assert.deepStrictEqual(stt.languageLock({ detected: 'korean', redoText: 'hello there' }).keep, false);
 });
 
 t('speech server: /speaker routes (status, log, recent)', async () => {

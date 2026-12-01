@@ -294,6 +294,10 @@ const CONFIG = {
   // Who is talking + is it meant for him (src/addressee.js). HANNIBAL_ADDRESSEE=0
   // goes back to the plain name gate.
   addressee: !/^(0|false|off|no)$/i.test(process.env.HANNIBAL_ADDRESSEE || ''),
+  // Guest mode (src/ears.js) switches off after this many minutes of only Fred.
+  guestOffMs: Number(process.env.HANNIBAL_GUEST_OFF_MIN || 3) * 60 * 1000,
+  // Someone besides Fred on camera also turns guest mode on. HANNIBAL_GUEST_CAMERA=0 → voices only.
+  guestCamera: !/^(0|false|off|no)$/i.test(process.env.HANNIBAL_GUEST_CAMERA || ''),
 };
 
 function createWindow() {
@@ -597,6 +601,8 @@ ipcMain.handle('voice:config', () => ({
   nameGate: CONFIG.nameGate,
   nameFollowUpMs: CONFIG.nameFollowUpMs,
   addressee: CONFIG.addressee,
+  guestOffMs: CONFIG.guestOffMs,
+  guestCamera: CONFIG.guestCamera,
   nudgeIdleMs: (Number(process.env.HANNIBAL_NUDGE_IDLE_S) || 25) * 1000,   // quiet gap before a nudge
   bargeIn: process.env.HANNIBAL_BARGE_IN !== '0',   // talk over him to cut him off
   bargeMinBar: Number(process.env.HANNIBAL_BARGE_BAR) || 0,   // mic level that counts as Fred talking (default 0.006)
