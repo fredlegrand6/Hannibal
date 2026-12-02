@@ -138,6 +138,17 @@ func speakerStatus() -> [String: Any] {
   return d
 }
 
+var lastOutputs = ""
+var outputsTimer: Timer? = nil
+func emitOutputs() {
+  var st = speakerStatus()
+  st.removeValue(forKey: "engine"); st.removeValue(forKey: "playingOn")
+  guard let j = try? JSONSerialization.data(withJSONObject: st, options: [.sortedKeys]), let sig = String(data: j, encoding: .utf8) else { return }
+  if sig == lastOutputs { return }
+  lastOutputs = sig
+  emit(["ev": "outputs"].merging(st) { a, _ in a })
+}
+
 // ── one speaking session: engine + player, voice processing on ──
 final class Session {
   let engine = AVAudioEngine()
@@ -151,6 +162,7 @@ final class Session {
   var items: [Item] = []
   var playedFrames: Int64 = 0      // last known play position (updated every 50 ms)
   var closed = false
+  var epoch = 0                    // bumped on an in-place restart: old buffers' callbacks are ignored
   var deviceName = ""
 
   init() throws {
@@ -158,14 +170,7 @@ final class Session {
     try input.setVoiceProcessingEnabled(true)
     // A pinned speaker: play there and nowhere else (set AFTER voice processing
     // is on, tested on Fred's Mac: before, the engine ignores it).
-    if !preferredUID.isEmpty {
-      guard let dev = pinnedDevice() else { try? input.setVoiceProcessingEnabled(false); throw PinnedMissing() }
-      var id = dev.id
-      if let au = engine.outputNode.audioUnit {
-        let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
-        if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]) }
-      }
-    }
+    if !pinOutput() { try? input.setVoiceProcessingEnabled(false); throw PinnedMissing() }
     if #available(macOS 14.0, *) {
       // Don't turn other apps (music, calls) down while he talks.
       input.voiceProcessingOtherAudioDuckingConfiguration =
@@ -180,9 +185,7 @@ final class Session {
     input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buf, _ in onMic(buf) }
     engine.prepare()
     try engine.start()
-    var cur = AudioObjectID(0); var size = UInt32(4)
-    if let au = engine.outputNode.audioUnit { AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &size) }
-    deviceName = caString(cur == 0 ? macDefaultOutput() : cur, kAudioObjectPropertyName)
+    noteDevice()
     // Speakers came or went, or a USB speaker renegotiated its format (the
     // Realtek USB box on Fred's desk does this a second after voice processing
     // starts): the engine stops. Before, the sentence was dropped and played
@@ -194,6 +197,40 @@ final class Session {
       if self.engine.isRunning { return }   // still running: nothing broke
       engineChanged(self)
     }
+  }
+
+  // false = a speaker is pinned and it is not there
+  func pinOutput() -> Bool {
+    if preferredUID.isEmpty { return true }
+    guard let dev = pinnedDevice() else { return false }
+    var id = dev.id
+    if let au = engine.outputNode.audioUnit {
+      let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
+      if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]) }
+    }
+    return true
+  }
+  func currentDevice() -> AudioObjectID {
+    var cur = AudioObjectID(0); var size = UInt32(4)
+    if let au = engine.outputNode.audioUnit { AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &size) }
+    return cur == 0 ? macDefaultOutput() : cur
+  }
+  func noteDevice() { deviceName = caString(currentDevice(), kAudioObjectPropertyName) }
+  // The quick way back after a device change: same engine, fresh connection in
+  // the device's new format, started again. (A whole new voice-processing
+  // engine takes ~2.5 s on Fred's Mac and makes the USB speaker renegotiate again.)
+  func restartInPlace() -> Bool {
+    epoch += 1
+    player.stop()
+    chunks.removeAll(); items.removeAll(); scheduledEnd = 0; playedFrames = 0
+    if !pinOutput() { return false }
+    engine.disconnectNodeOutput(player)
+    playFormat = engine.outputNode.inputFormat(forBus: 0)
+    if playFormat.sampleRate == 0 { playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)! }
+    engine.connect(player, to: engine.outputNode, format: playFormat)
+    do { engine.prepare(); try engine.start() } catch { return false }
+    noteDevice()
+    return engine.isRunning
   }
 
   // fromSec: start this far into the clip (carrying on after a device change).
@@ -244,17 +281,18 @@ final class Session {
     scheduledEnd = start + Int64(buf.frameLength)
     if chunks.count > 20 { chunks.removeFirst(chunks.count - 20) }
     items.append(Item(id: id, path: path, start: start, frames: Int64(buf.frameLength), fromSec: fromSec))
+    let ep = epoch
     player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       guard let self = self else { return }
       DispatchQueue.main.async {
-        guard !self.closed else { return }   // an old engine flushing its queue: not "heard"
+        guard !self.closed, ep == self.epoch else { return }   // a flushed queue after a device change: not "heard"
         self.items.removeAll { $0.id == id }
         finish(id)
       }
     }
     if !player.isPlaying { player.play() }
   }
-  func tick() { if let t = nowFrames() { playedFrames = t } }
+  func tick() { if engine.isRunning, let t = nowFrames() { playedFrames = min(t, scheduledEnd) } }
   // What still has to be heard, as (id, path, seconds into the clip). Steps back
   // a little so the word that was cut is heard whole.
   func unfinished(backoff: Double = 0.25) -> [(id: String, path: String, fromSec: Double)] {
@@ -318,19 +356,21 @@ func failPending(_ why: String) {
 func missingText() -> String { "pinned speaker missing: \(preferredName.isEmpty ? preferredUID : preferredName)" }
 // The engine broke under him (device change) or Fred pinned another speaker:
 // build a fresh one and carry on from where the sound stopped.
-func rebuild(_ s: Session, why: String) {
+func rebuild(_ s: Session, why: String, fresh: Bool = false) {
   guard session === s else { return }
-  s.tick()
-  let left = s.unfinished()
+  let left = s.unfinished()          // from the last 50 ms tick, while it still ran
   let heard = Set(pending).subtracting(left.map { $0.id })
-  closeSession()
   emit(["ev": "reconfigured", "why": why])
   for id in heard { if pending.remove(id) != nil { emit(["ev": "done", "id": id]) } }
-  // Don't spin: a speaker that keeps breaking the engine gets 3 goes in 15 s.
+  // Don't spin: a speaker that keeps breaking the engine gets 4 goes in 15 s.
   rebuilds = rebuilds.filter { Date().timeIntervalSince($0) < 15 } + [Date()]
-  if rebuilds.count > 3 { failPending("audio device changed"); return }
+  if rebuilds.count > 4 { closeSession(); failPending("audio device changed"); return }
+  if !preferredUID.isEmpty && pinnedDevice() == nil { closeSession(); failPending(missingText()); return }
+  var target: Session? = nil
+  if !fresh && s.restartInPlace() { target = s }
+  else { closeSession(); target = ensureSession() }
+  guard let ns = target else { failPending(preferredUID.isEmpty || pinnedDevice() != nil ? "audio device changed" : missingText()); return }
   if left.isEmpty { return }
-  guard let ns = ensureSession() else { failPending(preferredUID.isEmpty || pinnedDevice() != nil ? "audio device changed" : missingText()); return }
   for it in left where pending.contains(it.id) {
     do { ns.schedule(try ns.load(it.path, fromSec: it.fromSec), id: it.id, path: it.path, fromSec: it.fromSec) }
     catch { pending.remove(it.id); emit(["ev": "error", "id": it.id, "error": "audio device changed"]) }
@@ -421,8 +461,8 @@ DispatchQueue.global().async {
         let uid = (j["uid"] as? String) ?? ""
         let changed = uid != preferredUID
         preferredUID = uid; preferredName = uid.isEmpty ? "" : ((j["name"] as? String) ?? "")
-        if changed, let s = session { rebuild(s, why: "speaker pinned") }
-        emit(["ev": "outputs"].merging(speakerStatus()) { a, _ in a })
+        if changed, let s = session { rebuild(s, why: "speaker pinned", fresh: true) }
+        lastOutputs = ""; emitOutputs()
       case "status":
         emit(["ev": "status", "id": id].merging(speakerStatus()) { a, _ in a })
       case "quit":
@@ -438,7 +478,10 @@ DispatchQueue.global().async {
 for sel in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice] {
   var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
   AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, DispatchQueue.main) { _, _ in
-    emit(["ev": "outputs"].merging(speakerStatus()) { a, _ in a })
+    // Voice processing makes and drops its own devices every time it starts:
+    // wait for things to settle, and only speak up when something real changed.
+    outputsTimer?.invalidate()
+    outputsTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in emitOutputs() }
   }
 }
 
@@ -454,5 +497,5 @@ let pinnedAtStart = preferredUID
 preferredUID = ""
 let startOK = ensureSession() != nil
 preferredUID = pinnedAtStart
-if startOK { closeSession(); emit(["ev": "ready"]); emit(["ev": "outputs"].merging(speakerStatus()) { a, _ in a }) } else { exit(1) }
+if startOK { closeSession(); emit(["ev": "ready"]); emitOutputs() } else { exit(1) }
 RunLoop.main.run()
