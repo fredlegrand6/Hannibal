@@ -143,12 +143,12 @@
     else if (input.inConversation) { score = 0.4; why.push('conversation going, no name'); }
     else { score = 0.1; why.push('no name'); }
 
-    let toWhom = null;
+    let toWhom = null, switched = false;
     if (!named && !wake) {
       if (other) { score -= 0.5; why.push('other voice'); }
       else if (fred) { score += 0.05; }
       else if (enrolled && sp.why !== 'too short') { score -= 0.1; why.push('voice not sure'); }
-      const switched = uttLang && uttLang !== convLang && words(text).length >= 2;
+      switched = !!(uttLang && uttLang !== convLang && words(text).length >= 2);
       if (switched) { score -= 0.25; why.push(`switched to ${NICE[uttLang]}`); }
       if (Number(input.othersInFrame) > 0) { score -= 0.2; why.push('others on camera'); }
       toWhom = addressesSomeoneElse(text, input.people);
@@ -169,6 +169,13 @@
         action = 'answer';
         reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : 'reply to his question');
       }
+    } else if (input.inConversation && !guestMode && !about && !switched && !(Number(input.othersInFrame) > 0)
+               && fred) {
+      // Fred alone with him (no guest mode, nobody else on camera), a
+      // conversation going: no "Hannibal" needed for every line (Fred, 2 Dec:
+      // "now I have to say hey Hannibal every time"). Only his SURE voice:
+      // a not-sure one ("Bye." from the TV) still needs the name.
+      action = 'answer'; reason = 'conversation going, Fred alone';
     } else reason = about ? `${g}talks about him, not to him` : `${g}no name, not a reply to his question`;
     if (guestMode) why.push('guest mode');
 
