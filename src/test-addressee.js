@@ -189,4 +189,18 @@ t('helpers: who it is said to, requests, the log line', () => {
   assert.ok(/^speaker: fred \(0\.92\), addressed: yes \(0\.95\) → answer/.test(A.tagLine(d)), A.tagLine(d));
 });
 
+// 2 Dec 08:1x: Fred talked over him ("Try it again", "Want me to go to…"):
+// he stopped, then ignored the line as "voice not sure". Now that line is for him.
+t('talked over him (barge-in stopped him) → answered, except in guest mode or from another voice', () => {
+  const MIDV = { tag: 'unknown', score: 0.57, why: 'in between' };
+  const d = A.decide({ ...base, text: 'Try it again.', speaker: MIDV, interrupted: true, inConversation: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer', JSON.stringify(d));
+  assert.strictEqual(d.reason, 'talked over him');
+  assert.strictEqual(A.decide({ ...base, text: 'Want me to go to...', speaker: FRED, interrupted: true, lang: 'en' }).action, 'answer');
+  assert.strictEqual(A.decide({ ...base, text: 'Try it again.', speaker: MIDV, interrupted: true, guestMode: true, lang: 'en' }).action, 'silent', 'guest mode');
+  assert.strictEqual(A.decide({ ...base, text: 'Platform thread open, not Chrome.', speaker: OTHER, interrupted: true, lang: 'en' }).action, 'silent', 'another voice');
+  assert.strictEqual(A.decide({ ...base, text: 'Robert, try it again', speaker: FRED, interrupted: true, lang: 'en' }).action, 'silent', 'said to someone else');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
+

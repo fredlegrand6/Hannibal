@@ -130,6 +130,9 @@
     const pending = !!input.pending;
     const reply = !!input.repliesToQuestion;
     const opened = !!input.micOpened;
+    // He stopped talking because Fred talked over him (barge-in said "Fred
+    // talking"): that line is for him, unless guest mode is on.
+    const interrupted = !!input.interrupted && !guestMode;
     // Fred, or someone we can't tell apart from Fred. A medium-score voice
     // only with his name or the wake word.
     const asFred = fred || (sp.tag === 'unknown' && (!mid || named || wake));
@@ -138,6 +141,7 @@
     else if (wake) { score = 0.9; why.push('wake word'); }
     else if (pending && !other) { score = 0.9; why.push('his question is open'); }
     else if (opened) { score = 0.85; why.push('mic opened for him'); }
+    else if (interrupted && !other) { score = 0.85; why.push('talked over him'); }
     else if (reply) { score = 0.8; why.push('reply to his question'); }
     else if (about) { score = 0.5; why.push('talks about him'); }
     else if (input.inConversation) { score = 0.4; why.push('conversation going, no name'); }
@@ -163,11 +167,11 @@
     else if (other) reason = `${g}another voice, no name`;
     else if (wake) { action = 'answer'; reason = `${g}wake word`; }
     else if (toWhom) reason = `${g}said to ${toWhom}`;
-    else if (pending || reply || opened) {
+    else if (pending || reply || opened || interrupted) {
       if (mid && guestMode && !opened) reason = 'guest mode: voice not sure enough to count as a reply';
       else {
         action = 'answer';
-        reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : 'reply to his question');
+        reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : reply ? 'reply to his question' : 'talked over him');
       }
     } else if (input.inConversation && !guestMode && !about && !switched && !(Number(input.othersInFrame) > 0)
                && fred) {
