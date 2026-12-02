@@ -71,6 +71,25 @@
     return null;
   }
 
+  // Is the WHOLE line a plain on/off switch ("guest mode off", "Hannibal, put
+  // guest mood off", "turn off demo mode", "the demo is over")? Only such a line
+  // may skip the name check in guest mode. A sentence that merely mentions guests
+  // ("Robert, I have guests coming tomorrow", "I think guest mode is broken")
+  // is not a switch (Codex review of #76). → 'on' | 'off' | null
+  const LEAD = /^(?:(?:hey|hi|ok|okay|yo)[\s,]+)?(?:h?an{1,2}[aie]b[aeiuo]?l{1,2}e?|hannibal|hanibal|hannible|annibal|aníbal)\b[\s,.!?:]*/i;
+  const MODE = '(?:guest|guests|demo|gast|gasten)\\s*(?:mode|mood|modus)';
+  const DIRECT = new RegExp('^(?:please\\s+)?(?:(?:can|could|will) you\\s+)?(?:'
+    + `(?:put|turn|switch|set|zet|go to|start)?\\s*(?:the\\s+|de\\s+)?${MODE}\\s*(?:on|off|aan|uit|now)?`
+    + `|(?:turn|switch|zet)\\s+(?:on|off|aan|uit)\\s+(?:the\\s+|de\\s+)?${MODE}`
+    + `|(?:end|stop|exit|quit)\\s+(?:the\\s+|de\\s+)?${MODE}`
+    + '|(?:the\\s+|de\\s+)?demo is (?:over|done|klaar)|(?:the\\s+)?guests are gone|de gasten zijn weg'
+    + ')(?:\\s+(?:please|now|thanks|thank you))?$', 'i');
+  function directGuestSwitch(text) {
+    const t = String(text || '').trim().replace(LEAD, '').replace(/[.,!?…]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!t || !DIRECT.test(t)) return null;
+    return guestCommand(t);
+  }
+
   // The guest-mode state. observe() every heard line; isOn() when deciding.
   //
   // 2 Dec 2026: guest mode switched on while Fred was alone. A bare "Hannibal."
@@ -164,7 +183,7 @@
     return { observe, isOn, setManual, state };
   }
 
-  const api = { backgroundFragment, guestCommand, createGuestMode, isNoise, GUEST_OFF_MS, GUEST_AUTO_MAX_MS, MIN_OTHER_SECONDS, MIN_OTHER_WORDS, OTHER_LINES_TO_START, FRAGMENT_LOW_WORDS, FRAGMENT_FOREIGN_WORDS };
+  const api = { backgroundFragment, guestCommand, directGuestSwitch, createGuestMode, isNoise, GUEST_OFF_MS, GUEST_AUTO_MAX_MS, MIN_OTHER_SECONDS, MIN_OTHER_WORDS, OTHER_LINES_TO_START, FRAGMENT_LOW_WORDS, FRAGMENT_FOREIGN_WORDS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Ears = api;
 })(typeof window !== 'undefined' ? window : globalThis);

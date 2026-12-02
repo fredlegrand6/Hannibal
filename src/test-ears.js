@@ -209,6 +209,20 @@ t('guest commands', () => {
   for (const s of ['what is on my calendar', 'demonstrate this to me', 'guest list for Friday']) assert.strictEqual(E.guestCommand(s), null, s);
 });
 
+// Codex review of #76: only a line that is nothing but the switch may skip the
+// name check in guest mode; a sentence that mentions guests is not a switch.
+t('direct guest switch: plain on/off lines only, not a mention of guests', () => {
+  for (const [s, want] of [['guest mode off', 'off'], ['Put guest mode off.', 'off'], ['Hey Hannibal, put guest mood off.', 'off'],
+    ['turn off guest mode', 'off'], ['switch off the guest mode please', 'off'], ['the demo is over', 'off'], ['end guest mode', 'off'],
+    ['gastmodus uit', 'off'], ['Hannibal, demo mode', 'on'], ['Guest mode on.', 'on'], ['turn on guest mode', 'on']]) {
+    assert.strictEqual(E.directGuestSwitch(s), want, s);
+  }
+  for (const s of ['Robert, I have guests coming tomorrow', 'I have guests coming tomorrow', 'I think guest mode is broken',
+    'guest mode is not working right', 'we talked about demo mode yesterday', 'Hannibal, why is guest mode on?', 'guest list for Friday']) {
+    assert.strictEqual(E.directGuestSwitch(s), null, s);
+  }
+});
+
 // ── background audio / language ──
 t('background: short unsure fragments, noises and a stray other-language bit are dropped', () => {
   const bg = (text, o = {}) => E.backgroundFragment({ text, confidence: 'medium', lang: 'en', convLanguage: 'english', ...o });
