@@ -844,7 +844,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   const sttCode = () => (cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto'));
   // ── WHO IS TALKING / IS IT FOR ME (src/addressee.js, speaker-id.js) ──
   // → the decision, or null when switched off (HANNIBAL_ADDRESSEE=0).
-  function decideWho(transcript, spk, uttCode, fromBarge, confidence) {
+  function decideWho(transcript, spk, uttCode, fromBarge, confidence, interrupted = false) {
     if (!window.Addressee || cfg.addressee === false) return null;
     const A = window.Addressee;
     const now = Date.now();
@@ -893,6 +893,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       pending,
       repliesToQuestion,
       micOpened: !continuousListen && !fromBarge,
+      interrupted,
       inConversation: inConv,
       lang,
       replyLanguage,
@@ -1064,12 +1065,16 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   }
   window.hannibalWho = { status: refreshSpeakerStatus, learn: () => startEnrolment(), forget: () => forgetVoice() };
 
-  async function transcribeAndRespond(blob, heardText = null, heardConfidence = null) {
+  // heard: a line already transcribed while Fred talked over him (barge-in):
+  //   { speaker, language } from the same speech-server answer.
+  async function transcribeAndRespond(blob, heardText = null, heardConfidence = null, heard = null) {
     if (confirmInFlight) return;   // gate is active — this audio is not for chat
     setPhase('thinking');
     let transcript = heardText || '';
     let confidence = heardConfidence;
-    let spk = null, uttCode = null;
+    // 2 Dec: barge-in lines lost the speaker tag (always "unknown 0.00"), so
+    // Fred's "Try it again" stopped him and was then ignored as "not sure".
+    let spk = (heard && heard.speaker) || null, uttCode = (heard && heard.language) || null;
     // "Learn my voice" is running: this clip is one enrolment sentence, not a request.
     if (enrolState && blob) {
       if (Date.now() - (enrolState.at || 0) < ENROL_MAX_MS) { await enrolSample(blob); return; }
@@ -1097,7 +1102,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // only answer when he hears his name (src/name-gate.js). On top of that
     // (src/addressee.js): WHO is talking (Fred / someone else / not sure) and
     // whether the line is meant for him. Side-talk → silent, only logged.
-    const who = decideWho(transcript, spk, uttCode, heardText != null, confidence);
+    const who = decideWho(transcript, spk, uttCode, heardText != null, confidence, !!(heard && heard.interrupted));
     if (continuousListen && window.NameGate) {
       const gate = window.NameGate.decide(transcript, {
         lastSpokeAt, wokeAt,
@@ -2554,7 +2559,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       w.reset();
       if (bargeBusy >= 2) return;
       bargeBusy++;
-      let heard = ''; let heardConf = null;
+      let heard = ''; let heardConf = null; let heardSpk = null; let heardLang = null;
       try {
         const clip = useVio ? await window.hannibal.vioClip(clipMs) : tapClip;
         if (clip && clip.length > 44) {
@@ -2564,11 +2569,16 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
           const bj = (await r.json()) || {};
           heard = (bj.transcript || '').trim();
           heardConf = bj.confidence || null;
+          heardSpk = bj.speaker || null;
+          heardLang = bj.language || null;
         }
       } catch (e) { console.warn('[barge] whisper failed', e && e.message); }
       finally { bargeBusy--; }
       if (bargeSession !== session) return;            // already stopped (another check won, or he finished)
-      const d = B.decide(heard, spokenRecent, { mentionsName: window.NameGate && window.NameGate.mentionsName, confidence: heardConf });
+      // A clearly other voice (a guest, the TV) can't cut him off without his name.
+      const d = heardSpk && heardSpk.tag === 'other' && !(window.NameGate && window.NameGate.mentionsName(heard))
+        ? { barge: false, why: `another voice (${heardSpk.sim})` }
+        : B.decide(heard, spokenRecent, { mentionsName: window.NameGate && window.NameGate.mentionsName, confidence: heardConf });
       console.warn(`[barge] heard ${JSON.stringify(heard)} → ${d.barge ? 'STOP' : 'keep talking'} (${d.why})`);
       if (!d.barge || phase !== 'speaking' || confirmInFlight) return;
       bargeStop();
@@ -2579,7 +2589,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         // Drop any of his own echo before "Hannibal, ...".
         const m = window.NameGate && d.why === 'name' ? heard.match(window.NameGate.NAME) : null;
         const ask = m ? heard.slice(m.index) : heard;
-        transcribeAndRespond(null, fixTranscript(ask), heardConf).catch((e) => console.warn('[barge] turn failed', e));
+        transcribeAndRespond(null, fixTranscript(ask), heardConf, { speaker: heardSpk, language: heardLang, interrupted: true }).catch((e) => console.warn('[barge] turn failed', e));
       }
     };
     if (useVio) vioFeed = onFrame;
