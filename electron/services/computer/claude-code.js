@@ -2,9 +2,14 @@
 // idle, paste the brief, send it and check it really arrived.
 //
 // Where Claude Code runs, in order of preference:
-//   1. the Claude desktop app (its Code view): found through the accessibility
-//      tree — the prompt box ("Write your prompt to Claude") and the button next
-//      to it, which reads "Send" when idle and "Stop" while Claude is working;
+//   1. the Claude desktop app: found through the accessibility tree. Every
+//      message box on screen counts — the Code view's prompt box ("Write your
+//      prompt to Claude", "Ask Claude…") AND a project thread's box ("Write your
+//      reply to Claude", "Steer this thread…"), also when several panes sit side
+//      by side. Each box is named after its pane (the thread title above it) and
+//      the project, so Fred can say WHICH thread. A named thread that is not
+//      open yet is opened by clicking its name once. The button beside a box
+//      reads "Send" when idle and "Stop" while Claude is working;
 //   2. Terminal / iTerm2 tabs whose process is `claude`: found with AppleScript;
 //      busy while the screen shows "esc to interrupt".
 // More than one session and no `session` given → Fred is asked which one.
@@ -14,7 +19,9 @@
 const { norm } = require('./text-match');
 
 const DESKTOP_BUNDLE = 'com.anthropic.claudefordesktop';
-const PROMPT_BOX = /write your prompt to claude|ask claude|message claude|reply to claude/i;
+const PROMPT_BOX = /write your (prompt|reply) to claude|ask claude|message claude|reply to claude|steer this thread|queue another message/i;
+// Pane headings that are not a thread / project name.
+const NOT_A_TITLE = /^(you said|claude responded|claude finished|pinned|plugins|projects|artifacts|scheduled|recents?|code|chat|navigation|threads|context|notifications)\b/i;
 
 // ── pure helpers (tested) ──────────────────────────────────────────────────
 
@@ -24,31 +31,83 @@ function terminalBusy(contents) {
   return /esc to interrupt|esc to cancel|\binterrupt\b.*\besc\b/i.test(tail);
 }
 
-// From the desktop app's AX dump: each prompt box with the button beside it.
-// → [{ box, button:'send'|'stop'|null, busy }]
+const labelOf = (it) => String((it && (it.title || it.description || it.value)) || '').trim();
+const overlapX = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w;
+
+// The project shown in the app: its header button "<name>, rename project".
+function desktopProject(items) {
+  for (const it of items || []) {
+    const m = labelOf(it).match(/^(.*?),\s*rename project$/i);
+    if (m && m[1].trim()) return m[1].trim();
+  }
+  return '';
+}
+
+// The title of the pane a message box sits in: the top-most real heading in the
+// same column, above the box ("Fix Hannibal's ears for guests", "hannibal").
+function paneTitle(items, box) {
+  const f = box.frame;
+  const heads = (items || []).filter((it) => it.role === 'AXHeading' && it.frame && it.frame.h >= 8 && it.frame.y < f.y
+    && it.frame.x >= f.x - 80 && it.frame.x <= f.x + f.w && labelOf(it) && !NOT_A_TITLE.test(labelOf(it)))
+    .sort((a, b) => a.frame.y - b.frame.y);
+  return heads.length ? labelOf(heads[0]) : '';
+}
+
+// From the desktop app's AX dump: each message box with the button beside it.
+// → [{ box, button:'send'|'stop'|null, busy, kind:'prompt'|'thread', title, project, label }]
 function desktopComposers(items) {
-  const boxes = (items || []).filter((it) => it.role === 'AXTextArea' && it.frame && it.frame.w > 20
-    && PROMPT_BOX.test(`${it.description} ${it.title} ${it.placeholder}`));
+  const boxes = (items || []).filter((it) => /^AXText(Area|Field)$/.test(it.role || '') && it.frame && it.frame.w > 20 && it.frame.h > 4
+    && PROMPT_BOX.test(`${it.description || ''} ${it.title || ''} ${it.placeholder || ''}`));
   const buttons = (items || []).filter((it) => it.role === 'AXButton' && it.frame && /^(send|stop|stop response|interrupt|cancel)$/i.test(String(it.title || it.description || '').trim()));
-  return boxes.map((box) => {
+  const project = desktopProject(items);
+  const out = boxes.map((box) => {
     const near = buttons.filter((b) => Math.abs((b.frame.y + b.frame.h / 2) - (box.frame.y + box.frame.h / 2)) < 40
       && b.frame.x > box.frame.x && b.frame.x - (box.frame.x + box.frame.w) < 260)
       .sort((a, b) => a.frame.x - b.frame.x);
     const label = near.length ? String(near[0].title || near[0].description).toLowerCase() : '';
     const busy = near.some((b) => /stop|interrupt|cancel/i.test(String(b.title || b.description)));
-    return { box, button: label ? (busy ? 'stop' : 'send') : null, busy, kind: /prompt/i.test(box.description || box.title) ? 'prompt' : 'reply' };
+    const kind = /reply|steer/i.test(`${box.description || ''} ${box.title || ''} ${box.placeholder || ''}`) ? 'thread' : 'prompt';
+    let title = paneTitle(items, box);
+    if (title && project && norm(title) === norm(project)) title = '';
+    return { box, button: label ? (busy ? 'stop' : 'send') : null, busy, kind, title, project };
   });
+  // Names Fred can say and read back.
+  for (const c of out) {
+    c.label = c.kind === 'thread'
+      ? `thread “${c.title || 'open thread'}”${c.project ? ` (project ${c.project})` : ''}`
+      : c.project ? `project chat of ${c.project}${c.title ? ` (${c.title})` : ''}` : `Claude desktop app${c.title ? `: ${c.title}` : ''}`;
+  }
+  return out;
 }
 
-// Sidebar entries of the desktop app: "hannibal, Running" → { name:'hannibal', running:true }
+// Sidebar entries of the desktop app: "hannibal, Running" → { name:'hannibal', running:true }.
+// The sidebar is the left 260 points OF THE WINDOW (which may sit on any display, at negative x).
 function desktopSessions(items) {
-  return (items || []).filter((it) => it.role === 'AXButton' && it.frame && it.frame.x < 260 && it.frame.h > 8)
+  const xs = (items || []).filter((it) => it.frame).map((it) => it.frame.x);
+  const left = xs.length ? Math.min(...xs) : 0;
+  return (items || []).filter((it) => it.role === 'AXButton' && it.frame && it.frame.x - left < 260 && it.frame.h > 8)
     .map((it) => {
       const raw = String(it.title || it.description || '').trim();
       const m = raw.match(/^(.*?),\s*(running|waiting|working|bezig)\b/i);
-      return { name: (m ? m[1] : raw).trim(), running: !!m, frame: it.frame, raw };
+      return { name: (m ? m[1] : (raw.split(',')[0] || raw)).trim(), running: !!m, frame: it.frame, raw };
     })
     .filter((s) => s.name && !/^(new|search|plugins|projects|artifacts|scheduled|pinned|help|hide sidebar|back|forward)\b/i.test(s.name) && !/^new session in /i.test(s.raw));
+}
+
+// Something visible Fred can click to OPEN a thread or session by its name
+// (a thread card in the project chat, a sidebar entry, a link in a list).
+const NOT_AN_OPENER = /^(more options|show message actions|new session in|add reaction|customize|project settings|send feedback|copy|reply|resolve|open browser|expand|toggle|move thread|back|forward)\b|rename project$/i;
+function findOpener(items, wanted) {
+  const w = norm(wanted);
+  if (!w) return null;
+  const ws = w.split(' ').filter((x) => x.length >= 3);
+  const cands = (items || []).filter((it) => /^AX(Button|Link|RadioButton|Row|Cell)$/.test(it.role || '') && it.frame && it.frame.h >= 8 && it.frame.w >= 20)
+    .map((it) => ({ it, text: labelOf(it), n: norm(labelOf(it)) }))
+    .filter((c) => c.text && !NOT_AN_OPENER.test(c.text))
+    .map((c) => ({ ...c, score: c.n === w ? 3 : c.n.startsWith(w) ? 2 : c.n.includes(w) ? 1.5 : ws.length && ws.every((x) => c.n.includes(x)) ? 1 : 0 }))
+    .filter((c) => c.score > 0)
+    .sort((a, b) => b.score - a.score || a.n.length - b.n.length);
+  return cands.length ? { frame: cands[0].it.frame, text: cands[0].text } : null;
 }
 
 // Terminal listing lines "winId\ttabIndex\ttty\tbusy\ttitle" → objects.
@@ -64,7 +123,11 @@ function pickSession(cands, wanted) {
     const w = norm(wanted);
     const byIndex = /^\d+$/.test(String(wanted).trim()) ? cands[parseInt(wanted, 10) - 1] : null;
     if (byIndex) return { pick: byIndex };
-    const hits = cands.filter((c) => norm(c.label).includes(w));
+    const ws = w.split(' ').filter((x) => x.length >= 3);
+    const hay = (c) => norm(`${c.label} ${c.title || ''} ${c.project || ''}`);
+    let hits = cands.filter((c) => c.title && norm(c.title) === w);
+    if (!hits.length) hits = cands.filter((c) => hay(c).includes(w));
+    if (!hits.length && ws.length) hits = cands.filter((c) => ws.every((x) => hay(c).includes(x)));
     if (hits.length === 1) return { pick: hits[0] };
     if (hits.length > 1) return { choose: hits.map((c, i) => `${i + 1}. ${c.label}`) };
     return { choose: cands.map((c, i) => `${i + 1}. ${c.label}`), notFound: wanted };
@@ -92,21 +155,71 @@ async function running(deps, name) {
   return /true/.test(out);
 }
 
-async function desktopCandidates(deps) {
+const DESKTOP_ROLES = ['AXButton', 'AXTextArea', 'AXTextField', 'AXHeading', 'AXLink', 'AXRadioButton'];
+
+// The Claude desktop app's pid: asked from macOS by bundle id (pgrep -f was
+// flaky), pgrep only as a fallback.
+async function desktopPid(deps) {
+  const r = await deps.hands.call('apps').catch(() => ({}));
+  const hit = (Array.isArray(r && r.apps) ? r.apps : []).find((a) => a.bundle === DESKTOP_BUNDLE);
+  if (hit && Number(hit.pid)) return Number(hit.pid);
   const pidOut = await deps.sh(`/usr/bin/pgrep -f '/Applications/Claude.app/Contents/MacOS/Claude$' | head -1`).catch(() => '');
-  const pid = parseInt(String(pidOut).trim(), 10);
-  if (!pid) return [];
+  return parseInt(String(pidOut).trim(), 10) || 0;
+}
+
+async function desktopDump(deps, pid) {
   // The first walk only switches on Chromium's accessibility tree; the second reads it.
-  let r = await deps.hands.call('dump', { pid, roles: ['AXButton', 'AXTextArea'], ms: 4000, max: 30000 }, 9000);
-  if (!desktopComposers(r.items).length) { await deps.sleep(700); r = await deps.hands.call('dump', { pid, roles: ['AXButton', 'AXTextArea'], ms: 4000, max: 30000 }, 9000); }
-  const comps = desktopComposers(r.items).filter((c) => c.kind === 'prompt');
-  const sessions = desktopSessions(r.items);
-  if (!comps.length) return [];
-  const runningOne = sessions.find((s) => s.running);
-  return comps.map((c) => ({
-    where: 'desktop', pid, composer: c, sessions,
-    label: `Claude desktop app${runningOne ? ` (${runningOne.name} is running)` : ''}`,
-  }));
+  let r = await deps.hands.call('dump', { pid, roles: DESKTOP_ROLES, ms: 4000, max: 30000 }, 9000);
+  if (!desktopComposers(r.items).length) { await deps.sleep(700); r = await deps.hands.call('dump', { pid, roles: DESKTOP_ROLES, ms: 4000, max: 30000 }, 9000); }
+  return r.items || [];
+}
+
+async function desktopCandidates(deps, wanted) {
+  const pid = await desktopPid(deps);
+  if (!pid) return [];
+  const log = typeof deps.log === 'function' ? deps.log : () => {};
+  let items = await desktopDump(deps, pid);
+  const make = (its) => {
+    const sessions = desktopSessions(its);
+    const runningOne = sessions.find((s) => s.running);
+    return desktopComposers(its).map((c) => ({
+      where: 'desktop', pid, composer: c, sessions, kind: c.kind, title: c.title, project: c.project,
+      label: c.kind === 'prompt' && !c.project && !c.title ? `Claude desktop app${runningOne ? ` (${runningOne.name} is running)` : ''}` : c.label,
+    }));
+  };
+  let cands = make(items);
+  try { log('find', true, cands.length ? cands.map((c) => c.label).join(' | ') : 'no message box in the Claude app', 'Claude desktop app'); } catch (_) {}
+  // Fred named a thread that is not open on screen: click its name once (a
+  // thread card, a sidebar entry), then look again.
+  if (wanted && !/^\d+$/.test(String(wanted).trim()) && !pickSession(cands, wanted).pick) {
+    const op = findOpener(items, wanted);
+    // The click is a real mouse click at Claude's coordinates: only when Claude
+    // is really frontmost, else it would land in whatever app is in front.
+    let inFront = false;
+    if (op) {
+      for (let t = 1; t <= 2 && !inFront; t++) {
+        await deps.osa(`tell application id "${DESKTOP_BUNDLE}" to activate`).catch(() => '');
+        await deps.hands.call('activate', { pid }).catch(() => ({}));
+        for (let i = 0; i < 14 && !inFront; i++) {
+          const f = await deps.hands.call('front').catch(() => ({}));
+          inFront = Number(f.pid) === Number(pid);
+          if (!inFront) await deps.sleep(150);
+        }
+        if (deps.aborted && deps.aborted()) return [];
+      }
+      if (!inFront) { try { log('open', false, `Claude did not come to the front, so “${op.text.slice(0, 80)}” was not clicked`, wanted); } catch (_) {} }
+    }
+    if (op && inFront) {
+      await deps.hands.call('click', { x: op.frame.x + Math.min(op.frame.w / 2, 60), y: op.frame.y + op.frame.h / 2, button: 'left', count: 1 });
+      await deps.sleep(1200);
+      items = await desktopDump(deps, pid);
+      cands = make(items);
+      try { log('open', !!pickSession(cands, wanted).pick, `clicked “${op.text.slice(0, 80)}”`, wanted); } catch (_) {}
+    } else if (!op) {
+      try { log('open', false, `nothing on screen called “${wanted}”`, wanted); } catch (_) {}
+    }
+  }
+  return cands;
 }
 
 const TERMINAL_LIST = `tell application "Terminal"
@@ -159,11 +272,23 @@ async function focusTerminal(deps, c) {
   }
 }
 
-async function desktopState(deps, pid) {
-  const r = await deps.hands.call('dump', { pid, roles: ['AXButton', 'AXTextArea', 'AXStaticText'], ms: 4000, max: 30000 }, 9000);
-  const comps = desktopComposers(r.items).filter((c) => c.kind === 'prompt');
+// The same box again (by kind + pane title, else the nearest one), freshly read.
+function sameComposer(comps, target) {
+  if (!target) return comps.find((c) => c.kind === 'prompt') || comps[0] || null;
+  const tf = target.box.frame;
+  const dist = (c) => Math.abs(c.box.frame.x - tf.x) + Math.abs(c.box.frame.y - tf.y);
+  const same = comps.filter((c) => c.kind === target.kind && (!target.title || norm(c.title) === norm(target.title)));
+  // A named thread is only ever that thread: if it closed or another one took
+  // its place, there is no box (never a differently named one nearby).
+  if (target.title) return same.sort((a, b) => dist(a) - dist(b))[0] || null;
+  return (same.length ? same : comps.filter((c) => c.kind === target.kind && dist(c) < 120)).sort((a, b) => dist(a) - dist(b))[0] || null;
+}
+
+async function desktopState(deps, pid, target) {
+  const r = await deps.hands.call('dump', { pid, roles: ['AXButton', 'AXTextArea', 'AXTextField', 'AXHeading', 'AXStaticText'], ms: 4000, max: 30000 }, 9000);
+  const comps = desktopComposers(r.items);
   const text = (r.items || []).filter((it) => it.role === 'AXStaticText').map((it) => it.value || it.title || '').join('\n');
-  return { composer: comps[0] || null, text };
+  return { composer: sameComposer(comps, target), text };
 }
 
 // ── the shortcut ────────────────────────────────────────────────────────────
@@ -171,21 +296,24 @@ async function desktopState(deps, pid) {
 async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = {}) {
   const body = String(text || '');
   if (!body.trim()) return { ok: false, error: 'nothing to paste' };
-  const cands = [...await desktopCandidates(deps), ...await terminalCandidates(deps)];
+  const cands = [...await desktopCandidates(deps, session), ...await terminalCandidates(deps)];
   const choice = pickSession(cands, session);
-  if (choice.none) return { ok: false, error: 'No Claude Code session found: not in the Claude desktop app (open its Code view) and no Terminal or iTerm tab running claude.' };
+  if (choice.none) return { ok: false, error: 'No Claude Code session found: no message box in the Claude desktop app (open a Code session or a project thread) and no Terminal or iTerm tab running claude.' };
   if (!choice.pick) {
     return { ok: false, needs_choice: true, sessions: choice.choose,
       message: `${choice.notFound ? `No session matched "${choice.notFound}". ` : ''}There are several Claude Code sessions. Ask Fred which one, then call again with session set to its number or name.` };
   }
   const c = choice.pick;
+  // A project thread's box ("Steer this thread…") takes a message even while the
+  // thread works — that is what steering is — so it never waits for idle.
+  const steer = c.where === 'desktop' && c.kind === 'thread';
   const waitMs = Math.max(0, Math.min(900, Number(waitS) || 0)) * 1000;
 
   // 1. idle?
   const isBusy = async () => (c.where === 'desktop'
-    ? !!((await desktopState(deps, c.pid)).composer || {}).busy
+    ? !!((await desktopState(deps, c.pid, c.composer)).composer || {}).busy
     : terminalBusy(await terminalContents(deps, c)));
-  let busy = c.where === 'desktop' ? !!c.composer.busy : terminalBusy(await terminalContents(deps, c));
+  let busy = steer ? false : c.where === 'desktop' ? !!c.composer.busy : terminalBusy(await terminalContents(deps, c));
   const t0 = Date.now();
   while (busy && Date.now() - t0 < waitMs) {
     if (deps.aborted()) return { ok: false, stopped: true, error: 'Fred said stop' };
@@ -221,11 +349,13 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
   let sent = false;   // Enter is pressed at most once per call, ever
 
   if (c.where === 'desktop') {
+    // The focused element must be THIS box (by position: with two panes open,
+    // the other pane's box has the same kind of label).
     const isBox = (el, frame) => {
       if (!el || !/^AXText(Area|Field)$/.test(el.role || '')) return false;
-      if (PROMPT_BOX.test(`${el.description || ''} ${el.title || ''} ${el.placeholder || ''}`)) return true;
       const f = el.frame;
-      return !!(f && frame && f.x < frame.x + frame.w && frame.x < f.x + f.w && f.y < frame.y + frame.h && frame.y < f.y + f.h);
+      if (f && frame) return f.x < frame.x + frame.w && frame.x < f.x + f.w && f.y < frame.y + frame.h && frame.y < f.y + f.h;
+      return PROMPT_BOX.test(`${el.description || ''} ${el.title || ''} ${el.placeholder || ''}`);
     };
     let boxFrame = c.composer.box.frame;
     // Is Claude in front with its prompt box focused? → 'yes' | 'unknown' (no AX focus info) | reason string
@@ -233,15 +363,19 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
       const fo = await deps.hands.call('focused').catch(() => ({}));
       if (Number(fo.pid) !== Number(c.pid)) return `${fo.app || 'another app'} is in front, not Claude`;
       if (!fo.element || !fo.element.role) return 'unknown';
-      return isBox(fo.element, boxFrame) ? 'yes' : `the focus is on ${fo.element.role}${fo.element.description ? ` “${fo.element.description}”` : ''}, not the prompt box`;
+      return isBox(fo.element, boxFrame) ? 'yes' : `the focus is on ${fo.element.role}${fo.element.description ? ` “${fo.element.description}”` : ''}, not the ${c.composer.kind === 'thread' ? `box of ${c.label}` : 'prompt box'}`;
     };
 
     // 2. bring Claude to the front and WAIT until it really is frontmost
     const activate = async () => {
-      await deps.osa(`tell application id "${DESKTOP_BUNDLE}" to activate`).catch(() => '');
-      await deps.hands.call('raise', { pid: c.pid, title: '' }).catch(() => ({}));
-      let last = {};
-      const fr = await waitFor(async () => { last = await deps.hands.call('front').catch(() => ({})); return Number(last.pid) === Number(c.pid) ? last : null; }, 3000);
+      let last = {}, fr = null;
+      for (let t = 1; t <= 2 && !fr; t++) {
+        await deps.osa(`tell application id "${DESKTOP_BUNDLE}" to activate`).catch(() => '');
+        await deps.hands.call('activate', { pid: c.pid }).catch(() => ({}));
+        await deps.hands.call('raise', { pid: c.pid, title: '' }).catch(() => ({}));
+        fr = await waitFor(async () => { last = await deps.hands.call('front').catch(() => ({})); return Number(last.pid) === Number(c.pid) ? last : null; }, 2000);
+        if (deps.aborted()) return 'stopped';
+      }
       if (deps.aborted()) return 'stopped';
       step('activate', !!fr, fr ? '' : `${last.app || 'another app'} stayed in front`);
       return fr ? null : `Could not bring the Claude app to the front (${last.app || 'another app'} stayed in front), so nothing was pasted.`;
@@ -250,8 +384,9 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
     const focus = async () => {
       let why = '';
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const st = await desktopState(deps, c.pid).catch(() => ({}));
+        const st = await desktopState(deps, c.pid, c.composer).catch(() => ({}));
         if (st.composer) boxFrame = st.composer.box.frame;
+        else if (c.composer.title) { step('focus', false, `${c.label} is no longer on screen`); return `${c.label} is no longer open on screen, so nothing was pasted.`; }
         if (deps.aborted()) return 'stopped';
         await deps.hands.call('click', { x: boxFrame.x + Math.min(40, boxFrame.w / 2), y: boxFrame.y + boxFrame.h / 2, button: 'left', count: 1 });
         const got = await waitFor(async () => { const s = await focusState(); why = s; return s === 'yes' || s === 'unknown' ? s : null; }, 1500);
@@ -264,12 +399,18 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
     // Safety re-check (as in every computer action): right before a keystroke,
     // Claude must still be in front with the prompt box focused.
     const guard = async (what) => {
+      // A named thread must still be the one in that pane (it may have been
+      // closed or swapped for another thread at the same spot).
+      if (c.composer.title) {
+        const st = await desktopState(deps, c.pid, c.composer).catch(() => ({}));
+        if (!st.composer) { step(`guard:${what}`, false, `${c.label} is no longer on screen`); return `Stopped before ${what}: ${c.label} is no longer open on screen. Nothing was ${what === 'send' ? 'sent' : 'pasted'} there.`; }
+      }
       const s = await focusState();
       if (s === 'yes' || s === 'unknown') return null;
       step(`guard:${what}`, false, s);
       return `Stopped before ${what}: ${s}. Nothing was ${what === 'send' ? 'sent' : 'pasted'} there.`;
     };
-    const read = () => desktopState(deps, c.pid).catch(() => ({}));
+    const read = () => desktopState(deps, c.pid, c.composer).catch(() => ({}));
     const dupes = (v) => {
       const val = String(v || '');
       const markers = (val.match(/\[pasted text/gi) || []).length;
@@ -386,4 +527,4 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
     message: ok ? `Sent to Claude Code (${c.label}); checked: Claude Code started working on it.` : 'Pressed Enter, but could not confirm Claude Code picked it up. Look at the screen before telling Fred it is done.' };
 }
 
-module.exports = { pasteToClaudeCode, terminalBusy, desktopComposers, desktopSessions, parseTerminalList, pickSession, appears, probe, DESKTOP_BUNDLE };
+module.exports = { pasteToClaudeCode, terminalBusy, desktopComposers, desktopSessions, desktopProject, paneTitle, findOpener, sameComposer, parseTerminalList, pickSession, appears, probe, DESKTOP_BUNDLE };

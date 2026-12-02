@@ -62,7 +62,7 @@ function fakeWorld(over = {}) {
         case 'front': return { ...w.front };
         case 'focused': return { ...w.front, element: { ...w.element }, windowFrame: w.windowFrame };
         case 'axAt': return typeof w.axAt === 'function' ? w.axAt(a) : { ...w.axAt };
-        case 'find': return { ok: true, items: w.axItems.filter((it) => match.norm(`${it.title} ${it.description}`).includes(match.norm(a.text))) };
+        case 'find': return { ok: true, items: w.axItems.filter((it) => match.norm(`${it.title} ${it.description} ${it.placeholder || ''}`).includes(match.norm(a.text))) };
         case 'dump': return { ok: true, items: typeof w.dump === 'function' ? w.dump(a) : (w.dump || []) };
         case 'ocr': return { lines: w.ocr };
         case 'click': w.frame++; if (w.onClick) w.onClick(a); return { ok: true };
@@ -636,7 +636,11 @@ function slowClaude(knobs = {}) {
 }
 const PROMPT_EL = () => ({ role: 'AXTextArea', description: 'Write your prompt to Claude', value: '', frame: { x: 308, y: 981, w: 183, h: 21 } });
 const BRIEF2 = 'BRIEF: fix the first-try paste\nsteps…';
-const parseOut = (r) => { try { return JSON.parse(typeof r.content === 'string' ? r.content : r.content[0].text); } catch (_) { return {}; } };
+const parseOut = (r) => {
+  const parts = typeof r.content === 'string' ? [r.content] : (r.content || []).map((x) => x.text).filter(Boolean);
+  for (const t of parts) { try { return JSON.parse(t); } catch (_) {} }
+  return {};
+};
 const enters = (w) => w.calls.filter((x) => x.cmd === 'key' && x.code === keys.CODES.return && !(x.mods || []).length).length;
 
 test('Fred\'s test: Claude not in front at the start → waits until it is frontmost and focused, then pastes', async () => {
@@ -742,6 +746,369 @@ test('paste into Claude Code keeps the focus re-check: focus moved away before E
   const r = await g.run('computer.pasteToClaudeCode', { text: BRIEF2 });
   assert.notStrictEqual(r.status, 'ok');
   assert.strictEqual(enters(w), 0, 'Enter never pressed in Messages');
+});
+
+// ═════════════ Fred's Samsung Odyssey G95NC (Dec 2026) ═════════════
+// Real layout read from NSScreen on his Mac on 2 Dec 2026: the MacBook is the
+// main display (0,0) and the Odyssey sits ABOVE it (Cocoa y 1117 → global
+// y -1080..0), shifted left to x -1106. So y < 0 is ON the Odyssey.
+const ODYSSEY_ABOVE = [
+  { id: 1, bounds: { x: 0, y: 0, width: 1728, height: 1117 }, scaleFactor: 2, internal: true, label: 'Ingebouwd Retina-scherm' },
+  { id: 2, bounds: { x: -1106, y: -1080, width: 3840, height: 1080 }, scaleFactor: 2, internal: false, label: 'Odyssey G95NC' },
+];
+// The layout Fred described in his bug report: Odyssey on the LEFT, MacBook right (main).
+const ODYSSEY_LEFT = [
+  { id: 1, bounds: { x: 0, y: 0, width: 1728, height: 1117 }, scaleFactor: 2, internal: true, label: 'Built-in Retina Display' },
+  { id: 2, bounds: { x: -3840, y: 0, width: 3840, height: 1080 }, scaleFactor: 2, internal: false, label: 'Odyssey G95NC' },
+];
+// …and the same with the MacBook as the main display on the left of a main-less Odyssey (Odyssey main, laptop right).
+const ODYSSEY_MAIN_LEFT = [
+  { id: 1, bounds: { x: 0, y: 0, width: 3840, height: 1080 }, scaleFactor: 2, internal: false, label: 'Odyssey G95NC' },
+  { id: 2, bounds: { x: 3840, y: 200, width: 1728, height: 1117 }, scaleFactor: 2, internal: true, label: 'Built-in Retina Display' },
+];
+
+function checkRoundTrips(ds, d, shot) {
+  for (const [px, py] of [[0, 0], [shot.width - 1, shot.height - 1], [720, 202], [1300, 380], [5, 400]]) {
+    const g = geo.imageToGlobal(d, shot, px, py);
+    assert.ok(geo.contains(d, g), `image ${px},${py} → ${g.x},${g.y} lies on ${d.label}`);
+    assert.strictEqual(geo.displayAt(ds, g).index, d.index);
+    const back = geo.globalToImage(d, shot, g);
+    assert.ok(Math.abs(back.x - px) <= 1 && Math.abs(back.y - py) <= 1, `round trip ${px},${py} → ${back.x},${back.y}`);
+  }
+}
+
+test('Odyssey: Fred\'s real layout (Odyssey above the MacBook) maps screenshot pixels and AX points onto the Odyssey', () => {
+  const ds = geo.normalizeDisplays(ODYSSEY_ABOVE);
+  const od = ds.find((d) => /Odyssey/.test(d.label));
+  assert.strictEqual(od.index, 1, 'the Odyssey is display 1, as Fred saw');
+  assert.strictEqual(od.position, 'top');
+  assert.strictEqual(ds.find((d) => d.internal).position, 'bottom');
+  assert.strictEqual(geo.pickDisplay(ds, 'top'), od);
+  assert.strictEqual(geo.pickDisplay(ds, 'boven'), od);
+  assert.strictEqual(geo.pickDisplay(ds, 'laptop').internal, true);
+  const shot = geo.shotSize(od, 1440);
+  assert.deepStrictEqual(shot, { width: 1440, height: 405 }, 'screenshot 1440x405 as in Fred\'s report');
+  checkRoundTrips(ds, od, shot);
+  // the exact points from Fred's log are ON the Odyssey (inside the Claude window at 497,-1050 1420x986)
+  for (const p of [{ x: 1521, y: -184 }, { x: 1561, y: -128 }]) {
+    assert.strictEqual(geo.displayAt(ds, p), od, `${p.x},${p.y} is on the Odyssey`);
+    assert.ok(p.x >= 497 && p.x <= 497 + 1420 && p.y >= -1050 && p.y <= -1050 + 986, 'inside the Claude window');
+  }
+  // the real "Steer this thread…" box from the Claude app's accessibility tree
+  const steer = { x: 1132 + 721 / 2, y: -137 + 21 / 2 };
+  assert.strictEqual(geo.displayAt(ds, steer), od);
+  const img = geo.globalToImage(od, shot, steer);
+  assert.ok(img.y > 0 && img.y < 405 && img.x > 0 && img.x < 1440, 'and it is inside the Odyssey screenshot');
+  // a point in the bottom row of the screenshot is still on the Odyssey, never on the MacBook below
+  assert.ok(geo.imageToGlobal(od, shot, 700, 404).y < 0);
+  assert.ok(/y -1080\.\.0/.test(geo.describeLayout(ds)) && /\(top\)/.test(geo.describeLayout(ds)), geo.describeLayout(ds));
+});
+
+test('Odyssey: the layout from the bug report (Odyssey left, MacBook right) and other arrangements map exactly', () => {
+  for (const layout of [ODYSSEY_LEFT, ODYSSEY_MAIN_LEFT, FRED_DISPLAYS]) {
+    const ds = geo.normalizeDisplays(layout);
+    for (const d of ds) checkRoundTrips(ds, d, geo.shotSize(d, 1440));
+  }
+  const ds = geo.normalizeDisplays(ODYSSEY_LEFT);
+  assert.strictEqual(ds[0].label, 'Odyssey G95NC');
+  assert.strictEqual(ds[0].position, 'left');
+  assert.strictEqual(ds[1].position, 'right');
+  const g = geo.imageToGlobal(ds[0], geo.shotSize(ds[0]), 1440 - 1, 404);
+  assert.ok(g.x < 0 && g.y > 0 && g.y < 1080, `bottom-right of the Odyssey: ${g.x},${g.y}`);
+  // random arrangements: every pixel of every screenshot lands on its own display
+  let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  for (let k = 0; k < 200; k++) {
+    const main = { id: 1, bounds: { x: 0, y: 0, width: 1728, height: 1117 }, scaleFactor: 2, internal: true };
+    const side = Math.floor(rnd() * 4), w = 3840, h = 1080, off = Math.round((rnd() - 0.5) * 2000);
+    const b = side === 0 ? { x: -w, y: off } : side === 1 ? { x: 1728, y: off } : side === 2 ? { x: off, y: -h } : { x: off, y: 1117 };
+    const ds2 = geo.normalizeDisplays([main, { id: 2, bounds: { ...b, width: w, height: h }, scaleFactor: 2 }]);
+    for (const d of ds2) {
+      const shot = geo.shotSize(d);
+      const px = Math.floor(rnd() * shot.width), py = Math.floor(rnd() * shot.height);
+      assert.strictEqual(geo.displayAt(ds2, geo.imageToGlobal(d, shot, px, py)), d);
+    }
+  }
+});
+
+function odysseyWorld(over = {}) {
+  const w = fakeWorld(over);
+  w.electron.screen.getAllDisplays = () => ODYSSEY_ABOVE;
+  return w;
+}
+
+test('Odyssey: clickText "Steer this thread…" clicks inside the box on the Odyssey and is verified by the focus, not by pixels', async () => {
+  const box = { role: 'AXTextArea', title: 'Write your reply to Claude', description: 'Write your reply to Claude', placeholder: 'Steer this thread…', value: '\n', frame: { x: 1132, y: -137, w: 721, h: 21 }, app: 'Claude', pid: 3351 };
+  const w = odysseyWorld({ front: { app: 'Claude', bundle: 'com.anthropic.claudefordesktop', pid: 3351 }, element: { role: 'AXGroup' } });
+  w.axItems = [box];
+  w.axAt = { found: true, role: 'AXTextArea', app: 'Claude', bundle: 'com.anthropic.claudefordesktop', description: 'Write your reply to Claude' };
+  // a click into a text box changes (almost) no pixels: screenshots stay identical
+  w.electron.nativeImage = { createFromPath: () => ({ resize: () => ({ toJPEG: () => Buffer.from('/9j/4AAQ', 'base64'), toBitmap: () => Buffer.alloc(64 * 40 * 4, 90) }) }) };
+  w.onClick = (a) => { if (a.x >= 1132 && a.x <= 1853 && a.y >= -137 && a.y <= -116) w.element = { ...box }; };
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.clickText', { text: 'Steer this thread', app: 'Claude' });
+  assert.strictEqual(r.status, 'ok', r.content);
+  const out = parseOut(r);
+  const click = w.calls.find((x) => x.cmd === 'click');
+  assert.ok(click.y > -137 && click.y < -116 && click.x > 1132 && click.x < 1853, `clicked inside the box: ${click.x},${click.y}`);
+  assert.strictEqual(out.verified, true, 'verified: the box has the cursor');
+  assert.strictEqual(out.focused_text_box, true);
+  assert.strictEqual(out.clicked.display, 1);
+  assert.strictEqual(out.clicked.on_screen, true);
+  assert.ok(/above the main screen/.test(out.coordinates), out.coordinates);
+  // a miss (focus did not move into a box, nothing changed) is still reported as not verified
+  const w2 = odysseyWorld({ front: { app: 'Claude', bundle: 'com.anthropic.claudefordesktop', pid: 3351 }, element: { role: 'AXGroup' } });
+  w2.axItems = [box]; w2.axAt = w.axAt; w2.electron.nativeImage = w.electron.nativeImage;
+  const r2 = await wire(makeComputer(w2)).run('computer.clickText', { text: 'Steer this thread', app: 'Claude' });
+  assert.strictEqual(parseOut(r2).verified, false);
+});
+
+test('Odyssey: computer.screen tells Claude where every display is (negative y explained)', async () => {
+  const w = odysseyWorld();
+  const r = await wire(makeComputer(w)).run('computer.screen', { display: '1' });
+  const txt = typeof r.content === 'string' ? r.content : r.content.map((x) => x.text || '').join('\n');
+  assert.ok(/Odyssey G95NC \(top\): x -1106\.\.2734, y -1080\.\.0/.test(txt), txt);
+});
+
+// ── bringing an app to the front ──
+function stubbornWorld({ helperWorks = true, apps } = {}) {
+  const w = odysseyWorld({ front: { app: 'Google Chrome', bundle: 'com.google.Chrome', pid: 669 } });
+  w.apps = apps || [
+    { app: 'Google Chrome', bundle: 'com.google.Chrome', pid: 669 }, { app: 'Claude', bundle: 'com.anthropic.claudefordesktop', pid: 3351 },
+    { app: 'Notities', bundle: 'com.apple.Notes', pid: 702 }, { app: '‎WhatsApp', bundle: 'net.whatsapp.WhatsApp', pid: 688 }];
+  // AppleScript "activate" does nothing here (Chrome keeps the focus), like on Fred's Mac
+  w.onOsa = () => '';
+  const hcall = w.hands.call;
+  w.hands.call = async (cmd, a = {}) => {
+    if (cmd === 'apps') { w.calls.push({ cmd }); return { ok: true, apps: w.apps }; }
+    if (cmd === 'activate') {
+      w.calls.push({ cmd, ...a });
+      const hit = w.apps.find((x) => x.pid === a.pid);
+      if (helperWorks && hit) { w.front = { ...hit }; w.element = { role: 'AXTextArea', value: '' }; }
+      return { ok: helperWorks };
+    }
+    return hcall(cmd, a);
+  };
+  return w;
+}
+
+test('Fred\'s test: computer.type with app "Claude" while Chrome is in front → Claude is brought to the front and the text is typed', async () => {
+  const w = stubbornWorld();
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.type', { text: 'hello', app: 'Claude' });
+  assert.strictEqual(r.status, 'ok', r.content);
+  assert.strictEqual(w.front.app, 'Claude');
+  assert.deepStrictEqual(w.typed, ['hello']);
+  assert.ok(w.calls.some((x) => x.cmd === 'osa' && /tell application id "com\.anthropic\.claudefordesktop" to activate/.test(x.script)), 'activated by bundle id');
+  assert.ok(w.calls.some((x) => x.cmd === 'activate' && x.pid === 3351), 'and through the helper');
+  assert.ok(/"action":"activate".*"result":"ok/.test(fs.readFileSync(c._logFile, 'utf8')), 'activation logged');
+  // the Mac is in Dutch: "Notes" is "Notities" — still found and accepted
+  const w2 = stubbornWorld();
+  const r2 = await wire(makeComputer(w2)).run('computer.type', { text: 'test', app: 'Notes' });
+  assert.strictEqual(r2.status, 'ok', r2.content);
+  assert.strictEqual(w2.front.app, 'Notities');
+  assert.deepStrictEqual(w2.typed, ['test']);
+});
+
+test('Fred\'s test: an app that really will not come forward → clear refusal after two tries, nothing typed', async () => {
+  const w = stubbornWorld({ helperWorks: false });
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.type', { text: 'hello', app: 'Claude' });
+  assert.notStrictEqual(r.status, 'ok');
+  assert.ok(/Could not bring Claude to the front \(Google Chrome stayed in front after two tries\)/.test(r.content), r.content);
+  assert.strictEqual(w.typed.length, 0);
+  assert.strictEqual(w.calls.filter((x) => x.cmd === 'activate').length, 2, 'tried twice');
+  assert.ok(/"action":"activate".*failed: Google Chrome stayed in front/.test(fs.readFileSync(c._logFile, 'utf8')));
+});
+
+test('focus stolen between the yes/no and the typing → the SAME checked app is brought back, then typed', async () => {
+  const w = stubbornWorld();
+  const c = makeComputer(w);
+  const pre = await c.preflight('type', { text: 'hi', app: 'Claude' });
+  assert.ok(pre.extra && !pre.block, JSON.stringify(pre));
+  w.front = { app: 'Google Chrome', bundle: 'com.google.Chrome', pid: 669 };   // Chrome jumps in front
+  const r = await c.act('type', { text: 'hi', app: 'Claude', ...pre.extra });
+  assert.strictEqual(r.ok, true, r.error);
+  assert.strictEqual(w.front.app, 'Claude');
+  assert.deepStrictEqual(w.typed, ['hi']);
+});
+
+// ── Claude desktop app with a project open: project chat + thread pane(s) side by side ──
+// Shapes and positions copied from the real accessibility tree on Fred's Mac (2 Dec 2026, Odyssey).
+function projectTree({ project = 'revalisplatform', threads = [{ title: 'Support parent companies over customer BVs', x: 1098, w: 819 }], st, listed = [] } = {}) {
+  const items = [
+    { role: 'AXButton', title: 'Hide sidebar', frame: { x: 581, y: -1042, w: 28, h: 28 } },
+    { role: 'AXButton', title: 'hannibal, Running', frame: { x: 505, y: -609, w: 234, h: 32 } },
+    { role: 'AXButton', title: `${project}`, frame: { x: 505, y: -575, w: 234, h: 32 } },
+    { role: 'AXButton', title: 'Server health check, Unread messages', frame: { x: 505, y: -541, w: 234, h: 32 } },
+    { role: 'AXButton', title: 'More options for hannibal', frame: { x: 711, y: -605, w: 24, h: 24 } },
+    { role: 'AXButton', title: `${project}, rename project`, frame: { x: 791, y: -1042, w: 63, h: 28 } },
+    { role: 'AXHeading', title: project, frame: { x: 795, y: -1042, w: 55, h: 28 } },
+    { role: 'AXHeading', title: 'Claude responded: done', frame: { x: 801, y: -654, w: 1, h: 1 } },
+    { role: 'AXTextArea', title: 'Write your prompt to Claude', description: 'Write your prompt to Claude', placeholder: 'Ask Claude…', value: st.boxes.chat || '', frame: { x: 805, y: -137, w: 209, h: 21 } },
+    { role: 'AXButton', title: st.busy.chat ? 'Stop' : 'Send', frame: { x: 1022, y: -140, w: 28, h: 28 } },
+    ...listed.map((t, i) => ({ role: 'AXButton', title: t, frame: { x: 820, y: -500 + i * 30, w: 170, h: 20 } })),
+    ...(st.convo ? [{ role: 'AXStaticText', value: st.convo, frame: { x: 1130, y: -300, w: 400, h: 15 } }] : []),
+  ];
+  threads.forEach((t, i) => {
+    const key = `t${i}`;
+    items.push(
+      { role: 'AXHeading', title: t.title, frame: { x: t.x + 40, y: -997, w: 192, h: 20 } },
+      { role: 'AXHeading', title: 'You said: earlier', frame: { x: t.x + 30, y: -894, w: 1, h: 1 } },
+      { role: 'AXButton', title: 'More options', frame: { x: t.x + t.w - 36, y: -1001, w: 28, h: 28 } },
+      { role: 'AXTextArea', title: 'Write your reply to Claude', description: 'Write your reply to Claude', placeholder: 'Steer this thread…', value: st.boxes[key] || '', frame: { x: t.x + 34, y: -137, w: t.w - 98, h: 21 } },
+      { role: 'AXButton', title: st.busy[key] ? 'Stop' : 'Send', frame: { x: t.x + t.w - 56, y: -140, w: 28, h: 28 } },
+    );
+  });
+  return items;
+}
+
+// A fake Claude app (pid 3351) on the Odyssey with a project open. Pastes land in
+// the box that has the focus; Enter sends that box.
+function projectWorld(opts = {}) {
+  const w = odysseyWorld({ front: { app: 'Google Chrome', bundle: 'com.google.Chrome', pid: 669 }, element: { role: 'AXGroup' } });
+  const st = { boxes: {}, busy: { ...(opts.busy || {}) }, convo: '', focus: null, sent: [], threads: opts.threads, listed: opts.listed || [] };
+  w.st = st;
+  const tree = () => projectTree({ project: opts.project, threads: st.threads, st, listed: st.listed });
+  const boxAt = (p) => tree().find((it) => it.role === 'AXTextArea' && p.x >= it.frame.x && p.x <= it.frame.x + it.frame.w && p.y >= it.frame.y && p.y <= it.frame.y + it.frame.h);
+  const keyOf = (it) => (it.placeholder === 'Ask Claude…' ? 'chat' : `t${(st.threads || [{ x: 1098 }]).findIndex((t) => it.frame.x === t.x + 34)}`);
+  w.onSh = (cmd) => (/pgrep/.test(cmd) ? (opts.pgrepFails ? '' : '3351\n') : '');
+  w.onOsa = (s) => (/exists \(first process/.test(s) ? 'false' : '');
+  const hcall = w.hands.call;
+  w.hands.call = async (cmd, a = {}) => {
+    if (cmd === 'apps') { w.calls.push({ cmd }); return { ok: true, apps: [{ app: 'Google Chrome', bundle: 'com.google.Chrome', pid: 669 }, { app: 'Claude', bundle: 'com.anthropic.claudefordesktop', pid: 3351 }] }; }
+    if (cmd === 'activate') { w.calls.push({ cmd, ...a }); if (a.pid === 3351) w.front = { app: 'Claude', bundle: 'com.anthropic.claudefordesktop', pid: 3351 }; return { ok: true }; }
+    if (cmd === 'dump') { w.calls.push({ cmd, ...a }); return { ok: true, items: tree() }; }
+    return hcall(cmd, a);
+  };
+  w.onClick = (a) => {
+    if (w.front.pid !== 3351) return;
+    const b = boxAt(a);
+    if (b) { st.focus = keyOf(b); w.element = { ...b }; return; }
+    const op = tree().find((it) => it.role === 'AXButton' && st.listed.includes(it.title) && a.x >= it.frame.x && a.x <= it.frame.x + it.frame.w && a.y >= it.frame.y && a.y <= it.frame.y + it.frame.h);
+    if (op && opts.onOpen) opts.onOpen(op.title);
+  };
+  w.onKey = (a) => {
+    if (w.front.pid !== 3351 || !st.focus) return;
+    if (a.code === keys.CODES.v && a.mods.includes('cmd')) st.boxes[st.focus] = (st.boxes[st.focus] || '') + w.clipboard;
+    if (a.code === keys.CODES.return && !a.mods.length) { st.sent.push({ box: st.focus, text: st.boxes[st.focus] }); st.convo = String(st.boxes[st.focus] || '').split('\n')[0]; st.boxes[st.focus] = ''; st.busy[st.focus] = true; w.element = { ...w.element, value: '' }; }
+  };
+  return w;
+}
+const BRIEF3 = 'Groups step b: build the read-only group overview dashboard\nDetails follow.';
+
+test('Claude app with a project open: every message box is found, named after its thread and project', () => {
+  const st = { boxes: {}, busy: { t0: true } };
+  const comps = cc.desktopComposers(projectTree({ st }));
+  assert.strictEqual(comps.length, 2);
+  const chat = comps.find((c) => c.kind === 'prompt'), thread = comps.find((c) => c.kind === 'thread');
+  assert.strictEqual(chat.project, 'revalisplatform');
+  assert.strictEqual(thread.title, 'Support parent companies over customer BVs');
+  assert.strictEqual(thread.label, 'thread “Support parent companies over customer BVs” (project revalisplatform)');
+  assert.ok(thread.busy, 'Stop button → working');
+  assert.strictEqual(chat.label, 'project chat of revalisplatform');
+  // the sidebar sits at x 505 on the Odyssey (not < 260): still read
+  const ss = cc.desktopSessions(projectTree({ st }));
+  assert.ok(ss.some((s) => s.name === 'hannibal' && s.running), JSON.stringify(ss.map((s) => s.name)));
+  assert.ok(ss.some((s) => s.name === 'Server health check'));
+  // three panes side by side
+  const three = cc.desktopComposers(projectTree({ st, threads: [{ title: 'Support parent companies over customer BVs', x: 1098, w: 600 }, { title: 'Fix invoice export', x: 1700, w: 600 }] }));
+  assert.deepStrictEqual(three.filter((c) => c.kind === 'thread').map((c) => c.title), ['Support parent companies over customer BVs', 'Fix invoice export']);
+});
+
+test('Fred\'s test: no thread named and several boxes on screen → Fred is asked which, nothing pasted', async () => {
+  const w = projectWorld();
+  const r = await wire(makeComputer(w)).run('computer.pasteToClaudeCode', { text: BRIEF3 });
+  assert.notStrictEqual(r.status, 'ok');
+  assert.ok(/several Claude Code sessions/.test(r.content) && /thread “Support parent companies over customer BVs” \(project revalisplatform\)/.test(r.content) && /project chat of revalisplatform/.test(r.content), r.content);
+  assert.ok(!w.calls.some((x) => x.cmd === 'key'));
+});
+
+test('Fred\'s test: paste a brief into the thread "Support parent companies over customer BVs" — pasted in THAT box, sent once, verified, every step logged', async () => {
+  const w = projectWorld({ pgrepFails: true, busy: { t0: true } });   // the thread is working; pgrep is flaky
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies' });
+  assert.strictEqual(r.status, 'ok', r.content);
+  const out = parseOut(r);
+  assert.strictEqual(out.verified, true, JSON.stringify(out));
+  assert.ok(/Support parent companies over customer BVs/.test(out.session), out.session);
+  assert.deepStrictEqual(w.st.sent.map((s) => s.box), ['t0'], 'sent once, from the thread box (steering the running thread)');
+  assert.ok(!w.st.boxes.chat, 'nothing in the project chat');
+  const click = w.calls.find((x) => x.cmd === 'click');
+  assert.ok(click.x >= 1132 && click.x <= 1132 + 721 && click.y > -137 && click.y < -116, `clicked into the thread box on the Odyssey: ${click.x},${click.y}`);
+  assert.strictEqual(w.clipboard, 'Fred\'s own clipboard');
+  const log = fs.readFileSync(c._logFile, 'utf8');
+  for (const s of ['find', 'activate', 'focus', 'paste', 'verify', 'send', 'confirm']) assert.ok(log.includes(`pasteToClaudeCode.${s}`), `logged ${s}`);
+  // the project chat by name works too
+  const w2 = projectWorld();
+  const r2 = await wire(makeComputer(w2)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'project chat' });
+  assert.strictEqual(r2.status, 'ok', r2.content);
+  assert.deepStrictEqual(w2.st.sent.map((s) => s.box), ['chat']);
+});
+
+test('Fred\'s test: two threads side by side → the named one gets it; focus in the OTHER pane is never taken for it', async () => {
+  const threads = [{ title: 'Support parent companies over customer BVs', x: 1098, w: 600 }, { title: 'Fix invoice export', x: 1700, w: 600 }];
+  const w = projectWorld({ threads });
+  const r = await wire(makeComputer(w)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'invoice export' });
+  assert.strictEqual(r.status, 'ok', r.content);
+  assert.deepStrictEqual(w.st.sent.map((s) => s.box), ['t1']);
+  // clicks into the right box keep landing in the left one → refused, nothing pasted or sent
+  const w2 = projectWorld({ threads });
+  const orig = w2.onClick;
+  w2.onClick = (a) => orig({ ...a, x: 1098 + 40 });
+  const r2 = await wire(makeComputer(w2)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Fix invoice export' });
+  assert.notStrictEqual(r2.status, 'ok');
+  assert.ok(/not the box of thread “Fix invoice export”/.test(r2.content), r2.content);
+  assert.strictEqual(w2.st.sent.length, 0);
+  assert.ok(!w2.st.boxes.t0 && !w2.st.boxes.t1, 'nothing pasted anywhere');
+});
+
+test('Fred\'s test: a named thread that is not open → opened by clicking its name, then pasted and sent', async () => {
+  let w;
+  w = projectWorld({ threads: [{ title: 'Fix invoice export', x: 1098, w: 819 }], listed: ['Support parent companies over customer BVs'],
+    onOpen: (title) => { w.st.threads = [{ title, x: 1098, w: 819 }]; } });
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies over customer BVs' });
+  assert.strictEqual(r.status, 'ok', r.content);
+  assert.deepStrictEqual(w.st.sent.map((s) => s.box), ['t0']);
+  assert.ok(/pasteToClaudeCode\.open.*clicked “Support parent companies/.test(fs.readFileSync(c._logFile, 'utf8')));
+  // a name that is nowhere → Fred gets the list, nothing pasted
+  const w2 = projectWorld();
+  const r2 = await wire(makeComputer(w2)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Totally unknown thread' });
+  assert.notStrictEqual(r2.status, 'ok');
+  assert.ok(/No session matched "Totally unknown thread"/.test(r2.content), r2.content);
+  assert.strictEqual(w2.st.sent.length, 0);
+});
+
+test('Codex P1: a named thread replaced by another one in the same spot is never pasted into', async () => {
+  let w;
+  w = projectWorld({ threads: [{ title: 'Support parent companies over customer BVs', x: 1098, w: 819 }] });
+  const orig = w.onClick;
+  // as soon as Hannibal clicks into the box, the pane switches to another thread at the same position
+  w.onClick = (a) => { w.st.threads = [{ title: 'Fix invoice export', x: 1098, w: 819 }]; orig(a); };
+  const r = await wire(makeComputer(w)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies' });
+  assert.notStrictEqual(r.status, 'ok', r.content);
+  assert.strictEqual(w.st.sent.length, 0, 'nothing sent');
+  assert.ok(!w.st.boxes.t0, 'nothing pasted into “Fix invoice export”');
+  // the pure helper: a different title is no match, an untitled target may still be found by position
+  const st = { boxes: {}, busy: {} };
+  const a = cc.desktopComposers(projectTree({ st })).find((c) => c.kind === 'thread');
+  const b = cc.desktopComposers(projectTree({ st, threads: [{ title: 'Fix invoice export', x: 1098, w: 819 }] }));
+  assert.strictEqual(cc.sameComposer(b, a), null);
+  assert.ok(cc.sameComposer(b, { ...a, title: '' }));
+});
+
+test('Codex P1: a thread opener is never clicked while Claude is not in front', async () => {
+  let w;
+  w = projectWorld({ threads: [{ title: 'Fix invoice export', x: 1098, w: 819 }], listed: ['Support parent companies over customer BVs'],
+    onOpen: (title) => { w.st.threads = [{ title, x: 1098, w: 819 }]; } });
+  const hcall = w.hands.call;
+  w.hands.call = async (cmd, a = {}) => (cmd === 'activate' ? (w.calls.push({ cmd, ...a }), { ok: false }) : hcall(cmd, a));   // activation fails, Chrome stays in front
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies over customer BVs' });
+  assert.notStrictEqual(r.status, 'ok');
+  assert.ok(!w.calls.some((x) => x.cmd === 'click'), 'no click landed in Chrome');
+  assert.strictEqual(w.st.sent.length, 0);
+  assert.ok(/pasteToClaudeCode\.open.*did not come to the front/.test(fs.readFileSync(c._logFile, 'utf8')));
 });
 
 (async () => {

@@ -453,10 +453,10 @@ const TOOLS = [
     preflight: true, claude_only: true, desk_only: true, permission: { ceiling: 'never' },
     returns: '{ ok, verified (it moved), b64 }' },
   { name: 'computer.pasteToClaudeCode', domain: 'computer',
-    description: 'Put a brief/prompt into Fred\'s Claude Code session and send it: finds the session (Claude desktop app first, then Terminal/iTerm), checks it is idle, pastes, sends, verifies. Use ONLY when Fred asked to put something in Claude Code (his ask is the approval).',
+    description: 'Put a brief/prompt into Fred\'s Claude Code session and send it: finds the session (Claude desktop app first — a Code session, a project chat or a project THREAD ("Steer this thread…"), also with several panes side by side — then Terminal/iTerm), checks it is idle (a thread is steered even while it works), pastes, sends, verifies. A named thread that is not open is opened by its name. Use ONLY when Fred asked to put something in Claude Code (his ask is the approval).',
     params: [
       { name: 'text', type: 'string', required: true, desc: 'the full text, exactly as Fred wants it sent' },
-      { name: 'session', type: 'string', required: false, desc: 'which session when there are several (number or name from the list you got back)' },
+      { name: 'session', type: 'string', required: false, desc: 'which one: the thread name Fred said (e.g. "Support parent companies over customer BVs"), "project chat", a project name, or a number/name from the list you got back' },
       { name: 'wait_seconds', type: 'number', required: false, desc: 'when it is busy: how long to wait for it to finish (up to 900). Tell Fred you are waiting first.' },
     ], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN, via: { channel: 'computer', action: 'pasteToClaudeCode', raw: true },
     preflight: true, claude_only: true, desk_only: true, permission: { ceiling: 'never' },

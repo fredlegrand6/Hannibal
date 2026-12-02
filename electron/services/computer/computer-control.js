@@ -182,15 +182,44 @@ function createComputer(deps = {}) {
   const withLauncher = (ctx) => (launcherOpen() && !safety.isLauncher(ctx.app)
     ? { ...ctx, app: 'Spotlight', bundle: '', element: { role: 'AXTextField', value: state.launcher.typed || '' } } : ctx);
   const isSelf = (info) => info && (Number(info.pid) === selfPid || /^(electron|hannibal)$/i.test(String(info.app || '')));
+  // Common English names → bundle ids (the Mac runs in Dutch: "Notes" is
+  // "Notities" there, "Messages" is "Berichten"), so Fred's word still finds it.
+  const BUNDLES = { claude: 'com.anthropic.claudefordesktop', 'claude desktop': 'com.anthropic.claudefordesktop', 'claude code': 'com.anthropic.claudefordesktop',
+    notes: 'com.apple.Notes', messages: 'com.apple.MobileSMS', music: 'com.apple.Music', mail: 'com.apple.mail', calendar: 'com.apple.iCal',
+    chrome: 'com.google.Chrome', 'google chrome': 'com.google.Chrome', safari: 'com.apple.Safari', finder: 'com.apple.finder',
+    terminal: 'com.apple.Terminal', whatsapp: 'net.whatsapp.WhatsApp', 'system settings': 'com.apple.systempreferences' };
+  // Which running app does Fred mean? → { app, bundle, pid } | null
+  async function resolveApp(app) {
+    const want = match.norm(app);
+    if (!want) return null;
+    const r = await hands.call('apps').catch(() => ({}));
+    const list = Array.isArray(r && r.apps) ? r.apps : [];
+    const bundle = BUNDLES[want];
+    return list.find((a) => bundle && a.bundle === bundle) || list.find((a) => match.norm(a.app) === want)
+      || list.find((a) => match.norm(a.bundle) === want) || list.find((a) => match.norm(a.app).startsWith(want)) || null;
+  }
+  const isApp = (f, app, target) => !!(f && f.app && ((target && (Number(f.pid) === Number(target.pid) || (target.bundle && f.bundle === target.bundle)))
+    || match.norm(f.app).includes(match.norm(app)) || match.norm(app).includes(match.norm(f.app))));
+  // Bring an app to the front and WAIT until it really is frontmost: AppleScript
+  // by bundle id, then the helper (unhide + AX frontmost + raise + activate),
+  // polled ~2 s, tried twice. Every try is logged.
   async function activate(app) {
     if (!app) return front();
-    await osa(`tell application ${asStr(app)} to activate`);
-    for (let i = 0; i < 15; i++) {
-      const f = await front();
-      if (match.norm(f.app).includes(match.norm(app)) || match.norm(app).includes(match.norm(f.app))) return f;
-      await sleep(100);
+    let f = await front().catch(() => ({}));
+    const target = await resolveApp(app).catch(() => null);
+    if (isApp(f, app, target)) return { ...f, target };
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await osa(target && target.bundle ? `tell application id ${asStr(target.bundle)} to activate` : `tell application ${asStr(app)} to activate`).catch(() => '');
+      if (target && target.pid) await hands.call('activate', { pid: target.pid }).catch(() => ({}));
+      for (let i = 0; i < 20; i++) {
+        f = await front().catch(() => ({}));
+        if (isApp(f, app, target)) { logAction({ app: f.app, action: 'activate', target: app, result: `ok${attempt > 1 ? ' (second try)' : ''}` }); return { ...f, target }; }
+        if (state.aborted) return { ...f, target };
+        await sleep(100);
+      }
     }
-    return front();
+    logAction({ app: f.app || '', action: 'activate', target: app, result: `failed: ${f.app || 'another app'} stayed in front${target ? '' : ` (no running app called “${app}”)`}` });
+    return { ...f, target };
   }
   async function pidOf(app) {
     if (!app) return Number((await front()).pid) || 0;
@@ -228,7 +257,7 @@ function createComputer(deps = {}) {
       || ds.find((x) => x.bounds.x === 0 && x.bounds.y === 0) || ds[0];
     return { d, ds };
   }
-  const summary = (d) => ({ display: d.index, name: d.name, points: `${d.bounds.width}x${d.bounds.height}`, scale: d.scaleFactor });
+  const summary = (d) => ({ display: d.index, name: d.name, position: d.position, points: `${d.bounds.width}x${d.bounds.height}`, origin: `${d.bounds.x},${d.bounds.y}`, scale: d.scaleFactor });
   const pointFor = (p) => {
     const { d } = pickDisplayOrDefault(p.display);
     const shot = lastShots.get(d.index) || geo.shotSize(d, SHOT_MAX_W);
@@ -287,8 +316,8 @@ function createComputer(deps = {}) {
     if (action === 'type' || action === 'key') {
       const fr = p.app ? await activate(p.app) : await front();
       if (!p.app && isSelf(fr)) return { block: "Hannibal's own window is in front. Say which app to type into (the app parameter)." };
-      if (p.app && !(match.norm(fr.app).includes(match.norm(p.app)) || match.norm(p.app).includes(match.norm(fr.app)))) {
-        return { block: `Could not bring ${p.app} to the front (${fr.app || 'something else'} is in front). Open it first with app.open.` };
+      if (p.app && !isApp(fr, p.app, fr.target)) {
+        return { block: `Could not bring ${p.app} to the front (${fr.app || 'something else'} stayed in front after two tries${fr.target ? '' : `; no running app is called “${p.app}”`}). Open it first with app.open, then try again.` };
       }
       const g = guardApp(fr.app, fr.bundle);
       if (g && g.block) return g;
@@ -413,6 +442,12 @@ function createComputer(deps = {}) {
     return '';
   }
 
+  // Is `el` a focused text box that covers point p (± a little)?
+  function textFocusAt(el, p) {
+    if (!el || !/^AX(TextArea|TextField|SearchField|ComboBox)$/.test(el.role || '') || !el.frame) return false;
+    const f = el.frame, m = 12;
+    return p.x >= f.x - m && p.x <= f.x + f.w + m && p.y >= f.y - m && p.y <= f.y + f.h + m;
+  }
   async function lookAfter(d) {
     try { const s = await snap(d); return { b64: s.b64, image: { width: s.width, height: s.height }, display: d.index }; } catch (_) { return {}; }
   }
@@ -448,7 +483,7 @@ function createComputer(deps = {}) {
         const s = await snap(d);
         const fr = await front().catch(() => ({}));
         return { ok: true, display: d.index, display_name: d.name, image: { width: s.width, height: s.height }, b64: s.b64,
-          front_app: fr.app, displays: ds.map(summary),
+          front_app: fr.app, displays: ds.map(summary), layout: geo.describeLayout(ds),
           how_to_click: `To click something in this picture: computer.click {display: ${d.index}, x, y} with x/y in pixels of THIS image (${s.width}x${s.height}). Prefer computer.clickText when the target has a label.` };
       }
 
@@ -475,13 +510,27 @@ function createComputer(deps = {}) {
         await sleep(550);
         const after = await signature(region);
         const ch = changed(before, after);
+        // Clicking into a text box barely changes the pixels (just a cursor), so
+        // ask the accessibility API too: is a text field under that spot focused now?
+        const focAfter = await focusedInfo().catch(() => ({}));
+        const into = textFocusAt(focAfter.element, r.point);
+        const verified = ch === true || into;
         const look = await lookAfter(d);
-        return { ok: true, verified: ch === true, screen_changed: ch, clicked: { label: r.label || null, display: d.index, display_name: d.name, at_points: { x: Math.round(r.point.x), y: Math.round(r.point.y) } },
-          ...look, note: ch === false ? 'Nothing visibly changed after the click. Look at the screenshot: it may have missed.' : 'Check the screenshot to confirm the click did what you wanted.' };
+        const b = d.bounds;
+        return { ok: true, verified, how: into ? 'the text box under that spot has the cursor now' : ch ? 'the screen changed' : 'nothing visibly changed',
+          screen_changed: ch, focused_text_box: into,
+          clicked: { label: r.label || null, display: d.index, display_name: d.name, at_points: { x: Math.round(r.point.x), y: Math.round(r.point.y) }, on_screen: true,
+            display_points: { x: b.x, y: b.y, width: b.width, height: b.height } },
+          ...look, note: verified ? 'Check the screenshot to confirm the click did what you wanted.'
+            : 'Nothing visibly changed after the click. Look at the screenshot: it may have missed.',
+          coordinates: (r.point.x < 0 || r.point.y < 0) ? `Negative points are normal here: display ${d.index} sits ${b.y < 0 ? 'above' : 'left of'} the main screen (${geo.describeLayout(ds)}). The click landed on that display.` : undefined };
       }
 
       case 'type': {
         const text = String(p.text || '');
+        // Fred's yes/no (or a slow app) can sit between the check and now: if the
+        // app that was checked dropped behind, bring that SAME app back first.
+        if (p.app) { const f0 = await front().catch(() => ({})); if (!isApp(f0, p.app)) await activate(p.app); }
         const { d } = await frontDisplay();
         const foc0 = await focusedInfo().catch(() => ({}));
         const before = d ? await signature(d.bounds) : null;
@@ -489,7 +538,7 @@ function createComputer(deps = {}) {
         const ck = p._checked || {};
         const el0 = foc0.element || {};
         if (ck.app && !sameApp(foc0.app, ck.app)) return moved(`${foc0.app || 'another app'} is in front now, not ${ck.app} (which was checked).`, { app: foc0.app });
-        if (p.app && foc0.app && !sameApp(foc0.app, p.app)) return moved(`${foc0.app} is in front, not ${p.app}.`, { app: foc0.app });
+        if (p.app && foc0.app && !isApp(foc0, p.app) && !sameApp(foc0.app, ck.app)) return moved(`${foc0.app} is in front, not ${p.app}.`, { app: foc0.app });
         if (safety.protectedApp(foc0.app, foc0.bundle) && p.fred_asked_explicitly !== true) return moved(`${foc0.app} is protected (settings, keychain or passwords).`);
         if (el0.secure && !ck.secure && p.secret_ok !== true) return moved('the focused field is now a password field.');
         if (/[\r\n]/.test(text) && safety.launcherOpensProtected(withLauncher({ app: foc0.app }), text) && p.fred_asked_explicitly !== true) return moved('that would open a protected app.');

@@ -1,6 +1,8 @@
-// SCREEN GEOMETRY for Hannibal's hands — Fred has 3 displays with different
-// scaling (the MacBook's Retina at 2x, two 1080p Philips at 1x, one left and one
-// right, both above the laptop). Everything here works in macOS GLOBAL POINTS
+// SCREEN GEOMETRY for Hannibal's hands — works for any arrangement of displays
+// with any scaling. Fred's desk (Dec 2026): the MacBook (main, 1728x1117 @2x)
+// with a Samsung Odyssey G95NC (3840x1080 points @2x) ABOVE it, so every point on
+// the Odyssey has a NEGATIVE y (-1080..0). That is correct, not off-screen.
+// Earlier: two 1080p Philips above-left and above-right. Everything here works in macOS GLOBAL POINTS
 // (top-left of the main display is 0,0; y grows down; other displays can sit at
 // negative x or y), which is what Electron's screen module, CGEvent and the
 // accessibility API all use.
@@ -22,9 +24,15 @@ function normalizeDisplays(list) {
   }));
   const cx = (d) => d.bounds.x + d.bounds.width / 2;
   ds.sort((a, b) => cx(a) - cx(b) || a.bounds.y - b.bounds.y);
+  const others = (d) => ds.filter((o) => o !== d);
   ds.forEach((d, i) => {
     d.index = i + 1;
-    const pos = ds.length === 1 ? 'only' : i === 0 ? 'left' : i === ds.length - 1 ? 'right' : 'middle';
+    // A display entirely above (or below) all the others is "top" ("bottom"),
+    // whatever its x: a wide screen above a laptop is not "left".
+    const os = others(d);
+    const above = os.length && os.every((o) => d.bounds.y + d.bounds.height <= o.bounds.y);
+    const below = os.length && os.every((o) => d.bounds.y >= o.bounds.y + o.bounds.height);
+    const pos = ds.length === 1 ? 'only' : above ? 'top' : below ? 'bottom' : i === 0 ? 'left' : i === ds.length - 1 ? 'right' : 'middle';
     d.position = pos;
     d.name = `${d.internal ? 'laptop' : (d.label || 'display')} (${pos})`;
   });
@@ -41,6 +49,8 @@ function pickDisplay(displays, which) {
     return displays.find((d) => d.index === n) || displays.find((d) => d.id === n) || null;
   }
   if (/laptop|macbook|built.?in|ingebouwd|internal/.test(s)) return displays.find((d) => d.internal) || null;
+  if (/\b(top|above|upper|boven|haut|arriba)\b/.test(s)) return displays.find((d) => d.position === 'top') || null;
+  if (/\b(bottom|below|lower|onder|bas|abajo)\b/.test(s)) return displays.find((d) => d.position === 'bottom') || null;
   if (/main|primary|hoofd/.test(s)) return displays.find((d) => d.bounds.x === 0 && d.bounds.y === 0) || displays[0] || null;
   if (/left|links|gauche|izquierd/.test(s)) return displays[0] || null;
   if (/right|rechts|droit|derech/.test(s)) return displays[displays.length - 1] || null;
@@ -53,6 +63,12 @@ function contains(d, p) {
   return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 }
 function displayAt(displays, p) { return displays.find((d) => contains(d, p)) || null; }
+
+// One line per display for Claude, so a negative x or y is never mistaken for
+// "off-screen": "display 1 Odyssey G95NC (top): x -1106..2734, y -1080..0".
+function describeLayout(displays) {
+  return displays.map((d) => `display ${d.index} ${d.label || (d.internal ? 'laptop' : 'display')} (${d.position}${d.bounds.x === 0 && d.bounds.y === 0 ? ', main' : ''}): x ${d.bounds.x}..${d.bounds.x + d.bounds.width}, y ${d.bounds.y}..${d.bounds.y + d.bounds.height}, ${d.bounds.width}x${d.bounds.height} points @${d.scaleFactor}x`).join('; ');
+}
 
 // A screenshot of display d, `shot` = { width, height } of the image Claude saw.
 // Image pixel (px, py) → global point.
@@ -94,4 +110,4 @@ function regionAround(displays, p, w = 360, h = 120) {
   return { x: Math.round(x), y: Math.round(y), width: Math.min(w, b.width), height: Math.min(h, b.height) };
 }
 
-module.exports = { normalizeDisplays, pickDisplay, displayAt, contains, imageToGlobal, globalToImage, shotSize, ocrBoxToGlobal, regionAround };
+module.exports = { normalizeDisplays, pickDisplay, displayAt, describeLayout, contains, imageToGlobal, globalToImage, shotSize, ocrBoxToGlobal, regionAround };

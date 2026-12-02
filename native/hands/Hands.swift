@@ -254,6 +254,32 @@ func raiseWindow(pid: pid_t, title: String) -> Bool {
     return false
 }
 
+// Bring an app to the front for real: unhide, AX "frontmost", raise its main
+// window, then NSRunningApplication.activate. Each alone fails now and then
+// (another app keeps the focus, a window on another display stays behind).
+func activateApp(pid: pid_t) -> [String: Any] {
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return ["ok": false, "error": "no app with pid \(pid)"] }
+    if app.isHidden { app.unhide() }
+    let ax = AXUIElementCreateApplication(pid)
+    let frontErr = AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    var win: AXUIElement? = nil
+    if let m = attr(ax, kAXMainWindowAttribute) { win = (m as! AXUIElement) }
+    else if let ws = attr(ax, kAXWindowsAttribute) as? [AXUIElement], let first = ws.first { win = first }
+    if let w = win {
+        AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+    }
+    let ok = app.activate(options: [.activateAllWindows])
+    return ["ok": ok || frontErr == .success, "app": app.localizedName ?? "", "bundle": app.bundleIdentifier ?? "", "pid": Int(pid)]
+}
+
+// The apps Fred can see (dock apps), for finding one by name or bundle id.
+func runningApps() -> [[String: Any]] {
+    return NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map {
+        ["app": $0.localizedName ?? "", "bundle": $0.bundleIdentifier ?? "", "pid": Int($0.processIdentifier), "hidden": $0.isHidden]
+    }
+}
+
 // ── OCR (macOS Vision, on-device) ───────────────────────────────────────────
 // Boxes come back normalised 0..1 with a TOP-LEFT origin (flipped here).
 func ocr(path: String, fast: Bool) -> [String: Any] {
@@ -346,6 +372,10 @@ func handle(_ j: [String: Any]) -> [String: Any] {
         return ["ok": setFocus(pid: pid_t(num(j["pid"])), x: num(j["x"]), y: num(j["y"]))]
     case "raise":
         return ["ok": raiseWindow(pid: pid_t(num(j["pid"])), title: j["title"] as? String ?? "")]
+    case "apps":
+        return ["ok": true, "apps": runningApps()]
+    case "activate":
+        return activateApp(pid: pid_t(num(j["pid"])))
     case "ocr":
         return ocr(path: j["path"] as? String ?? "", fast: (j["fast"] as? Bool) ?? false)
     case "watchEsc":
