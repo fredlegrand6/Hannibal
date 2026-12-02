@@ -817,14 +817,20 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     const inGuest = !!(guestMode && guestMode.isOn(now));
     const inConv = !!(lastSpokeAt && now - lastSpokeAt < fu);
     const mentionsName = !!(window.NameGate && window.NameGate.mentionsName(transcript));
-    const wake = !!(wokeAt && now - wokeAt < fu) || fromBarge;
+    // Only a real wake (the wake word, or "Hannibal?" on its own) opens a short
+    // window, for ONE line. Talking over his voice (barge-in) is not a wake:
+    // "Er að því sér að þau?", "Bye." and "Go, you, you, Pauline." got through
+    // that way on 1 Dec.
+    const wake = !!(wokeAt && now - wokeAt < fu);
     const pending = !!(pendingConfirmation || teachState || confirmInFlight);
-    const repliesToQuestion = inConv && lastAssistantAsked;
+    // A direct reply: his last line was a question, and it ended a moment ago.
+    const replyWin = Number(cfg.replyWindowMs) || 15000;
+    const repliesToQuestion = !!(lastAssistantAsked && lastSpokeAt && now - lastSpokeAt < replyWin);
     const lang = uttCode || LANG_CODE[detectLanguage(transcript)] || null;
     // TV / game audio: a short unsure fragment, a few words in another language,
     // or only noises. Dropped before anything else (always-listen only: when
     // Fred opened the mic himself, the line is his).
-    if (continuousListen && !fromBarge && window.Ears) {
+    if (continuousListen && window.Ears) {
       const bg = window.Ears.backgroundFragment({ text: transcript, confidence, lang, convLanguage: replyLanguage, mentionsName, wake, pending, repliesToQuestion });
       if (bg.drop) {
         const d = { addressed: 'no', score: 0, action: 'drop', why: 'background', reason: `dropped: ${bg.reason}`, speaker: (spk && spk.tag) || 'unknown', speakerScore: Number(spk && spk.score) || 0, asFred: false, guest: false, guestMode: inGuest, replyLanguage, lang: A.FROM_CODE[lang] || lang };
@@ -841,17 +847,18 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       wake,
       pending,
       repliesToQuestion,
-      inConversation: inConv || !continuousListen,
+      micOpened: !continuousListen && !fromBarge,
+      inConversation: inConv,
       lang,
       replyLanguage,
       othersInFrame: roomOthers,
       guestMode: inGuest,
       confidence,
     });
-    // In guest mode the wake word lets ONE line through, not a whole conversation:
-    // the first answered line uses it up, also when that line had his name in it.
+    // The wake word lets ONE line through, not a whole conversation: the first
+    // answered line uses it up, also when that line had his name in it.
     // (A name-only "Hannibal?" sets a fresh wake window after this, in transcribeAndRespond.)
-    if (inGuest && d.action === 'answer' && wokeAt) wokeAt = 0;
+    if (d.action === 'answer' && wokeAt) wokeAt = 0;
     recordWho(transcript, d, spk, confidence);
     console.log('[who]', A.tagLine(d), `(${d.reason})`, JSON.stringify(transcript.slice(0, 80)));
     return d;
@@ -873,19 +880,33 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   }
   setTimeout(refreshSpeakerStatus, 3000);
 
-  // "Hannibal, learn my voice": he says five short sentences one by one, Fred
-  // says each one back, and the five clips become Fred's voiceprint (stored on
-  // the Mac only). "Cancel" stops it; doing it again replaces the old one.
+  // "Hannibal, learn my voice" (2 Dec 2026): Fred talks to him normally for
+  // about 30 seconds (any language, anything), Hannibal cuts that into
+  // 3-second samples and builds Fred's voiceprint (stored on the Mac only,
+  // speaker-id.js). "learn my voice with sentences" = he gives eight sentences
+  // to say back instead. "learn my voice again" starts over; "learn my voice
+  // better" adds to what he has. "Cancel" stops it. The voice.learn tool
+  // starts the same thing.
   const ENROL_CANCEL = /^(?:cancel|stop|never ?mind|forget it|annuleer|stop maar|laat maar|annule|arrête|cancela|para)\b/i;
-  async function startEnrolment({ add = false } = {}) {
+  const ENROL_MAX_MS = 5 * 60 * 1000;          // a round left open longer than this is dropped
+  async function startEnrolment({ add = false, mode = 'talk', again = false } = {}) {
     emitModel('system');
     setPhase('thinking');
     let st = null;
     try { st = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/start${add ? '?add=1' : ''}`, { method: 'POST' })).json(); } catch (_) {}
     if (!st || !st.ok || !Array.isArray(st.sentences)) { await speakLine("I can't learn your voice right now: my ears aren't answering."); restOrRearm(); return; }
     if (st.modelReady === false) { await speakLine("I can't learn your voice right now: the voice model didn't load. It's in my log."); restOrRearm(); return; }
-    enrolState = { step: 0, ok: 0, tries: 0, sentences: st.sentences };
-    await speakLine(st.adding
+    enrolState = { mode: mode === 'sentences' ? 'sentences' : 'talk', step: 0, ok: 0, tries: 0, fails: 0, sentences: st.sentences, at: Date.now(), nudged: false, total: 0 };
+    console.warn(`[who] learning Fred's voice (${enrolState.mode}${add ? ', adding' : again ? ', again from scratch' : ''})`);
+    if (enrolState.mode === 'talk') {
+      const opening = add ? "Let's sharpen how I know your voice."
+        : again ? "Let's learn your voice again, from scratch."
+        : "Let's learn your voice.";
+      await speakLine(`${opening} Talk to me normally for about thirty seconds: your day, your plans, anything, in any of your languages, from where you usually sit, with the TV off. I'll tell you when I have enough. Say cancel to stop.`);
+      startListening({ conversation: true });
+      return;
+    }
+    await speakLine(add
       ? `Let's sharpen how I know your voice. I'll say ${st.sentences.length} short sentences; say each one back in your normal voice, from where you usually sit. Say cancel to stop.`
       : `Let's learn your voice. I'll say ${st.sentences.length} short sentences. After each one, say it back to me in your normal voice, from where you usually sit, with the TV off. Say cancel to stop.`);
     await enrolPrompt();
@@ -898,13 +919,14 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   async function enrolSample(blob) {
     const s = enrolState;
     setPhase('thinking');
-    // Cancel? (quick look at the words first)
+    // Cancel? (quick look at the words first; only a short line can be "cancel")
     let words = '';
     try {
       const r = await fetch(`${cfg.whisperUrl}/transcribe?language=auto&hint=en&foreign=redo`, { method: 'POST', body: blob });
       words = (((await r.json()) || {}).transcript || '').trim();
     } catch (_) {}
-    if (ENROL_CANCEL.test(words.replace(/^[\s,.!?]+/, ''))) {
+    const w = words.replace(/^[\s,.!?]+/, '');
+    if (ENROL_CANCEL.test(w) && w.split(/\s+/).length <= 3) {
       enrolState = null;
       fetch(`${cfg.whisperUrl}/speaker/enrol/cancel`, { method: 'POST' }).catch(() => {});
       await speakLine(speakerEnrolled ? 'Stopped. I kept your old voiceprint.' : 'Stopped. Your voice is not learned yet.');
@@ -912,21 +934,45 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     }
     let j = null;
     try { j = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/sample`, { method: 'POST', body: blob })).json(); } catch (_) {}
+    if (s.mode === 'talk') {
+      if (j && j.ok) { s.ok++; s.total = j.total || s.total; }
+      else s.fails++;
+      console.log(`[who] learning Fred's voice: ${Math.round(s.total)} s of ${j && j.count != null ? `${j.count} samples` : '?'}${j && j.sim != null ? `, last match ${j.sim}` : ''}${j && !j.ok ? ` (${j.why})` : ''}`);
+      if (j && j.enough) { await finishEnrolment(); return; }
+      if (s.fails >= 6 && !s.ok) { enrolState = null; fetch(`${cfg.whisperUrl}/speaker/enrol/cancel`, { method: 'POST' }).catch(() => {}); await speakLine("I can't hear you well enough to learn your voice right now. Try again somewhere quieter."); restOrRearm(); return; }
+      if (!s.nudged && s.total >= 12) { s.nudged = true; await speakLine('Good, keep going.'); }
+      startListening({ conversation: true });
+      return;
+    }
     if (!j || !j.ok) {
       s.tries++;
       if (s.tries >= 2) { s.tries = 0; s.step++; }            // skip a sentence that keeps failing
       else { await speakLine(j && j.why === 'too short' ? "That was a bit short. Once more, please." : "I didn't get that one. Once more, please."); startListening({ conversation: true }); return; }
     } else { s.ok++; s.tries = 0; s.step++; }
     if (s.step < s.sentences.length) { await enrolPrompt(); return; }
+    await finishEnrolment();
+  }
+  async function finishEnrolment() {
     enrolState = null;
     let f = null;
     try { f = await (await fetch(`${cfg.whisperUrl}/speaker/enrol/finish`, { method: 'POST' })).json(); } catch (_) {}
     await refreshSpeakerStatus();
-    if (f && f.ok) await speakLine(`Done. I know your voice now, from ${f.samples} sentences${f.dropped ? `; I left out ${f.dropped} that didn't sound like you` : ''}. When someone else talks, I'll know it's not you.`);
-    else if (f && /one voice/.test(f.why || '')) await speakLine("That didn't work: the sentences didn't sound like one voice. Try again somewhere quiet: say \"Hannibal, learn my voice\".");
-    else await speakLine("That didn't work: I need at least five clear sentences. Say \"Hannibal, learn my voice\" to try again.");
+    console.warn('[who] voice learning finished:', JSON.stringify(f));
+    if (f && f.ok) await speakLine(`Done, I know your voice now${f.dropped ? `; I left out ${f.dropped} bit${f.dropped > 1 ? 's' : ''} that didn't sound like you` : ''}. When someone else talks, I'll know it's not you. Say "Hannibal, learn my voice again" any time to redo it.`);
+    else if (f && /one voice/.test(f.why || '')) await speakLine("That didn't work: it didn't sound like one voice. Try again somewhere quiet: say \"Hannibal, learn my voice\".");
+    else await speakLine("That didn't work: I didn't get enough clear speech. Say \"Hannibal, learn my voice\" to try again.");
     restOrRearm();
   }
+  // The voice.learn tool (main → here): start once he is done talking, and only for Fred.
+  let enrolQueued = null;
+  if (window.hannibal.onVoiceLearn) window.hannibal.onVoiceLearn((mode) => { enrolQueued = String(mode || 'new'); });
+  setInterval(async () => {
+    if (!enrolQueued) return;
+    try { if (enrolState || speaking || phase === 'speaking' || phase === 'thinking' || confirmInFlight) return; } catch (_) { return; }   // (still starting up)
+    const m = enrolQueued; enrolQueued = null;
+    if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); restOrRearm(); return; }
+    await startEnrolment({ add: m === 'better' && speakerEnrolled, again: m === 'again', mode: m === 'sentences' ? 'sentences' : 'talk' });
+  }, 500);
   async function forgetVoice() {
     try { await fetch(`${cfg.whisperUrl}/speaker/forget`, { method: 'POST' }); } catch (_) {}
     await refreshSpeakerStatus();
@@ -956,7 +1002,12 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     let confidence = heardConfidence;
     let spk = null, uttCode = null;
     // "Learn my voice" is running: this clip is one enrolment sentence, not a request.
-    if (enrolState && blob) { await enrolSample(blob); return; }
+    if (enrolState && blob) {
+      if (Date.now() - (enrolState.at || 0) < ENROL_MAX_MS) { await enrolSample(blob); return; }
+      console.warn('[who] voice learning left open too long, dropped');   // this clip is a normal line again
+      enrolState = null;
+      fetch(`${cfg.whisperUrl}/speaker/enrol/cancel`, { method: 'POST' }).catch(() => {});
+    }
     // The big Whisper model detects the language itself ('auto'), so switching to
     // Dutch or French just works; HANNIBAL_STT_LANG=en|nl|fr pins one.
     const code = cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto');
@@ -1196,12 +1247,15 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     {
       const v = String(transcript || '').toLowerCase();
       const LEARN = /\b(?:learn|enrol+|re-?enrol+|re-?learn|train on|teach you|memori[sz]e|record)\b.{0,15}\bmy voice\b|\bleer mijn stem\b|\bapprends? ma voix\b|\baprende mi voz\b/;
-      const BETTER = /\bmy voice\b.{0,12}\b(?:better|again|more)\b|\b(?:improve|sharpen|add to)\b.{0,12}\bmy voice\b|\bleer mijn stem beter\b/;
+      // "learn my voice better" adds to it; "learn my voice again" starts over.
+      const BETTER = /\bmy voice\b.{0,12}\b(?:better|more)\b|\b(?:improve|sharpen|add to)\b.{0,12}\bmy voice\b|\bleer mijn stem beter\b/;
+      const AGAIN = /\bmy voice\b.{0,12}\b(?:again|from scratch|over)\b|\bre-?(?:learn|enrol+)\b|\bleer mijn stem opnieuw\b/;
+      const SENTENCES = /\b(?:with|using|by reading|read)\b.{0,10}\bsentences?\b|\bmet zinnen\b/;
       const FORGET = /\b(?:forget|delete|remove|wipe)\b.{0,10}\bmy voice(?:print)?\b|\bvergeet mijn stem\b|\boublie ma voix\b|\bolvida mi voz\b/;
       const WHO = /\bwho (?:did you|have you|was it you) (?:just )?hear(?:d)?\b|\bwho (?:was|is) (?:that )?talking\b|\b(?:voice|speaker) tags\b|\bdo you (?:know|recogni[sz]e) my voice\b|\bwhy did you (?:answer|reply to|respond to) that\b/;
       if (LEARN.test(v) || FORGET.test(v)) {
         if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); startListening({ conversation: true }); return true; }
-        if (LEARN.test(v)) await startEnrolment({ add: speakerEnrolled && BETTER.test(v) }); else await forgetVoice();
+        if (LEARN.test(v)) await startEnrolment({ add: speakerEnrolled && BETTER.test(v), again: AGAIN.test(v), mode: SENTENCES.test(v) ? 'sentences' : 'talk' }); else await forgetVoice();
         return true;
       }
       // "Hannibal, demo mode" / "guest mode off" (src/ears.js)
@@ -2446,7 +2500,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       } catch (e) { console.warn('[barge] whisper failed', e && e.message); }
       finally { bargeBusy--; }
       if (bargeSession !== session) return;            // already stopped (another check won, or he finished)
-      const d = B.decide(heard, spokenRecent, { mentionsName: window.NameGate && window.NameGate.mentionsName });
+      const d = B.decide(heard, spokenRecent, { mentionsName: window.NameGate && window.NameGate.mentionsName, confidence: heardConf });
       console.warn(`[barge] heard ${JSON.stringify(heard)} → ${d.barge ? 'STOP' : 'keep talking'} (${d.why})`);
       if (!d.barge || phase !== 'speaking' || confirmInFlight) return;
       bargeStop();

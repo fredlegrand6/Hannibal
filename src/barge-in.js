@@ -26,7 +26,11 @@
 
   // Should he stop talking? heard: Whisper text of the slice; spoken: his recent sentences.
   // → { barge, why, stopOnly }
-  function decide(heard, spoken, { mentionsName } = {}) {
+  // A low-confidence clip or one in Icelandic / another script is the TV or a
+  // game, not Fred ("Er að því sér að þau?" stopped him on 1 Dec): only his
+  // name or a stop word can cut him off then.
+  const FOREIGN = /[ðþÐÞ]|[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
+  function decide(heard, spoken, { mentionsName, confidence } = {}) {
     const text = String(heard || '').trim();
     const w = words(text);
     if (!w.length) return { barge: false, why: 'nothing heard' };
@@ -38,7 +42,11 @@
     if (STOP.test(text) && !STOP.test(said)) return { barge: true, why: 'stop word', stopOnly: w.length <= 3 };
     const echo = echoShare(text, spoken);
     if (echo >= 0.6) return { barge: false, why: `own voice (${Math.round(echo * 100)}%)` };
-    if (w.length >= 3 && echo < 0.35) return { barge: true, why: 'Fred talking', stopOnly: false };
+    if (w.length >= 3 && echo < 0.35) {
+      if (FOREIGN.test(text)) return { barge: false, why: 'not one of his languages' };
+      if (confidence === 'low') return { barge: false, why: 'unsure, maybe the TV' };
+      return { barge: true, why: 'Fred talking', stopOnly: false };
+    }
     return { barge: false, why: 'too little' };
   }
 

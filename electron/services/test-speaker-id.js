@@ -103,6 +103,27 @@ t('"learn my voice better" adds to the samples he has', async () => {
   assert.ok(f.ok, JSON.stringify(f)); assert.strictEqual(f.samples, 10);
 });
 
+t('free talk: about 30 seconds of Fred talking normally is enough (cut into 3-second samples)', async () => {
+  const { TALK_SECONDS, chunks } = require('./speaker-id');
+  assert.strictEqual(TALK_SECONDS, 30);
+  // A long clip whose every byte says whose voice it is (the fake embedder reads byte 44 of each piece).
+  const long = (who, seconds) => { const b = Buffer.alloc(44 + Math.round((seconds + 0.7) * 32000), who); b.write('RIFF', 0); return b; };
+  assert.strictEqual(chunks(long(0, 12)).length, 4);
+  const s = make();
+  s.enrolStart();
+  const a = await s.enrolAdd(long(0, 12));
+  assert.ok(a.ok); assert.strictEqual(a.added, 4); assert.strictEqual(a.enough, false);
+  assert.ok(Math.abs(a.total - 12) < 0.01, a.total);
+  await s.enrolAdd(long(0, 10));
+  const c = await s.enrolAdd(long(1, 9));
+  assert.strictEqual(c.enough, true, JSON.stringify(c));
+  const f = s.enrolFinish();
+  assert.ok(f.ok, JSON.stringify(f));
+  assert.ok(f.samples >= 9, f.samples);
+  assert.strictEqual((await s.tag(wav(1, 2.5))).tag, 'fred');
+  assert.strictEqual((await s.tag(wav(9, 2.5))).tag, 'other');
+});
+
 t('after enrolment: Fred → fred, another voice → other, a short "yes" → unknown', async () => {
   const s = make();
   s.enrolStart();
@@ -195,11 +216,46 @@ t('language lock: a line heard as Icelandic (TV, a game) is dropped, not redone 
   calls.length = 0;
   const nl = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: async () => ({ text: 'Zet de muziek zachter.', detected_language: 'dutch', segments: [{ text: 'Zet de muziek zachter.', avg_logprob: -0.2, no_speech_prob: 0.01 }] }) });
   assert.strictEqual(nl.text, 'Zet de muziek zachter.');
-  assert.strictEqual(nl.language, 'dutch');
+  assert.strictEqual(nl.language, 'nl', 'always a language code');
   // HANNIBAL_STT_FOREIGN=redo: the old behaviour.
   const old = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, foreignMode: 'redo', inference: engine('Hún er hann.', 'She is him.') });
   assert.strictEqual(old.text, 'She is him.');
   assert.deepStrictEqual(stt.languageLock({ detected: 'korean', redoText: 'hello there' }).keep, false);
+});
+
+t('Icelandic never gets through, even when Whisper was told to write English (barge-in clips)', async () => {
+  const loud = Buffer.alloc(44 + 32000 * 3);
+  for (let i = 44; i < loud.length - 1; i += 2) loud.writeInt16LE(Math.round(Math.sin(i / 9) * 9000), i);
+  const drops = [];
+  const said = (text) => async () => ({ text, segments: [{ text, avg_logprob: -0.9, no_speech_prob: 0.1 }] });
+  const base = { toWav: async () => loud, speaker: { tag: async () => ({ tag: 'unknown', score: 0, why: 'not enrolled' }) }, logDrop: (d) => drops.push(d) };
+  for (const text of ['Er að því sér að þau?', 'Hún er hann.', 'Hvað er nýtt man?']) {
+    for (const mode of ['', 'redo']) {
+      const r = await stt.transcribe(Buffer.from('x'), 'en', 'en', { ...base, foreignMode: mode, inference: said(text) });
+      assert.strictEqual(r.text, '', `${text} (${mode || 'lock'}) → ${JSON.stringify(r)}`);
+      assert.strictEqual(r.dropped, 'language');
+      assert.strictEqual(r.heardAs, 'icelandic');
+    }
+  }
+  assert.ok(drops.every((d) => d.reason === 'language'));
+  const named = await stt.transcribe(Buffer.from('x'), 'en', 'en', { ...base, inference: said('Hannibal, Пожалуйста') });
+  assert.strictEqual(named.text, 'Hannibal, Пожалуйста', 'his name keeps a line');
+});
+
+t("Fred's English is tagged English even when Whisper guesses Dutch", async () => {
+  const loud = Buffer.alloc(44 + 32000 * 3);
+  for (let i = 44; i < loud.length - 1; i += 2) loud.writeInt16LE(Math.round(Math.sin(i / 9) * 9000), i);
+  const base = { toWav: async () => loud, speaker: { tag: async () => ({ tag: 'unknown', score: 0 }) }, logDrop: () => {}, allowed: ['en', 'nl', 'fr', 'es'], foreignMode: '' };
+  const dutchGuess = (text) => async () => ({ text, detected_language: 'dutch', segments: [{ text, avg_logprob: -0.2, no_speech_prob: 0.01 }] });
+  for (const text of ['I was wondering, how is your ears doing now, now that we updated them?', 'Hey Hannibal, go back to sleep.']) {
+    const r = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: dutchGuess(text) });
+    assert.strictEqual(r.text, text);
+    assert.strictEqual(r.language, 'en', text);
+  }
+  const nl = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: dutchGuess('Zet de muziek wat zachter alsjeblieft') });
+  assert.strictEqual(nl.language, 'nl');
+  const short = await stt.transcribe(Buffer.from('x'), 'auto', 'en', { ...base, inference: dutchGuess('Oké.') });
+  assert.strictEqual(short.language, 'nl', 'too few words to overrule Whisper');
 });
 
 t('speech server: /speaker routes (status, log, recent)', async () => {

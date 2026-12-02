@@ -13,28 +13,28 @@
 //   • the brain sees who spoke and how sure we are, e.g.
 //     "speaker: fred (0.92), addressed: likely (0.74)".
 //
-// The hints and what they are worth (score 0..1):
-//   his name ("Hannibal, …")            0.95  (said ABOUT him, "this is Hannibal": 0.5)
-//   the "hey Jarvis" wake word           0.90
-//   an open yes/no or teach question     0.90  (not from a clearly other voice)
-//   a reply to his own question          0.80  (within the follow-up window)
-//   a conversation is going              0.70  (he spoke in the last ~20 s)
-//   nothing                              0.10
-// then, unless he was named:
-//   other voice −0.5 · voice not sure (when enrolled) −0.1 · Fred's voice +0.05
-//   a language switch (not his reply language) −0.25 · others in the camera −0.2
-//   starts by naming someone else ("Robert, …") −0.5 · a question/request +0.05
-// Bands: ≥0.8 yes · ≥0.6 likely · ≥0.35 unsure · else no.
-// Actions: yes/likely → answer (another voice: only on "yes"); unsure → one
-// short neutral line if it is a question/request, else silent; no → silent.
-// Never a "brief" line for a fragment (≤ 3 words) or a line the ears were not
-// sure of: those stay silent instead of getting a clarifying question.
+// WHEN HE ANSWERS (Fred, 2 Dec 2026): a line is addressed to him ONLY when
+//   • "Hannibal" (or a close mishearing, src/name-gate.js) is really in it
+//     — not said ABOUT him ("this is Hannibal, my assistant");
+//   • it answers his open yes/no / teach question;
+//   • it is a direct reply to a question he just asked (the controller only
+//     sets repliesToQuestion within a short window, default 15 s);
+//   • the "hey Jarvis" wake word fired a moment ago (one line);
+//   • Fred opened the mic for him by hand (key / click, not always-listen).
+// Everything else is silent: a running conversation, a barge-in over his
+// voice, "Bye.", TV audio. No clarifying "brief" line any more.
+// A voice clearly not Fred's is answered only when it says his name (a guest
+// talking to him); it can't answer his questions for Fred. A line that opens
+// with someone else's name ("Robert, …") is not a reply to him.
 //
-// GUEST MODE (1 Dec 2026, src/ears.js turns it on/off): other voices are in the
-// room or Fred is giving a demo. Then he answers ONLY on
-//   his name · the wake word · his open yes/no question · a reply to the
-//   question he just asked (within the follow-up window, ~20 s)
-// and stays silent on everything else (no "brief", no clarifying question).
+// The score (0..1, logged as addressedScore): name 0.95 · wake 0.9 · open
+// question 0.9 · mic opened 0.85 · reply 0.8 · conversation 0.4 · nothing 0.1,
+// then unless named: other voice −0.5 · voice not sure −0.1 · Fred +0.05 ·
+// language switch −0.25 · others on camera −0.2 · said to someone else −0.5.
+// Bands: ≥0.8 yes · ≥0.6 likely · ≥0.35 unsure · else no.
+//
+// GUEST MODE (src/ears.js turns it on/off): another voice in the room, or
+// "demo mode". On top of the above, a medium-score voice can't count as a reply.
 //
 // Speaker bands (electron/services/speaker-id.js): fred / other / unknown. An
 // "unknown" with a medium score ("in between") counts as Fred ONLY when his
@@ -107,9 +107,9 @@
 
   // The decision for one heard line.
   //   input: { text, speaker: {tag, score, why}, enrolled, mentionsName, wake, pending,
-  //            repliesToQuestion, inConversation, lang, replyLanguage, othersInFrame, people,
-  //            guestMode, confidence }
-  //   → { addressed: 'yes'|'likely'|'unsure'|'no', score, action: 'answer'|'brief'|'silent',
+  //            repliesToQuestion, micOpened, inConversation, lang, replyLanguage,
+  //            othersInFrame, people, guestMode, confidence }
+  //   → { addressed: 'yes'|'likely'|'unsure'|'no', score, action: 'answer'|'silent',
   //       why, reason, speaker, speakerScore, asFred, guest, guestMode, replyLanguage, lang }
   function decide(input = {}) {
     const text = String(input.text || '');
@@ -125,20 +125,25 @@
     let score;
 
     const about = input.mentionsName && talksAboutHim(text);
-    const named = input.mentionsName && !about;
+    const named = !!input.mentionsName && !about;
     const wake = !!input.wake;
+    const pending = !!input.pending;
+    const reply = !!input.repliesToQuestion;
+    const opened = !!input.micOpened;
     // Fred, or someone we can't tell apart from Fred. A medium-score voice
-    // only with his name or the wake word (Fred's rule, 1 Dec 2026).
+    // only with his name or the wake word.
     const asFred = fred || (sp.tag === 'unknown' && (!mid || named || wake));
 
     if (named) { score = 0.95; why.push('his name'); }
     else if (wake) { score = 0.9; why.push('wake word'); }
-    else if (input.pending && !other) { score = 0.9; why.push('his question is open'); }
-    else if (input.repliesToQuestion) { score = 0.8; why.push('reply to his question'); }
+    else if (pending && !other) { score = 0.9; why.push('his question is open'); }
+    else if (opened) { score = 0.85; why.push('mic opened for him'); }
+    else if (reply) { score = 0.8; why.push('reply to his question'); }
     else if (about) { score = 0.5; why.push('talks about him'); }
-    else if (input.inConversation) { score = 0.7; why.push('conversation going'); }
+    else if (input.inConversation) { score = 0.4; why.push('conversation going, no name'); }
     else { score = 0.1; why.push('no name'); }
 
+    let toWhom = null;
     if (!named && !wake) {
       if (other) { score -= 0.5; why.push('other voice'); }
       else if (fred) { score += 0.05; }
@@ -146,42 +151,26 @@
       const switched = uttLang && uttLang !== convLang && words(text).length >= 2;
       if (switched) { score -= 0.25; why.push(`switched to ${NICE[uttLang]}`); }
       if (Number(input.othersInFrame) > 0) { score -= 0.2; why.push('others on camera'); }
-      const toWhom = addressesSomeoneElse(text, input.people);
+      toWhom = addressesSomeoneElse(text, input.people);
       if (toWhom) { score -= 0.5; why.push(`said to ${toWhom}`); }
-      if (looksLikeRequest(text)) score += 0.05;
     }
     score = r2(clamp(score));
     const addressed = score >= 0.8 ? 'yes' : score >= 0.6 ? 'likely' : score >= 0.35 ? 'unsure' : 'no';
 
-    let action, reason;
-    if (guestMode) {
-      // Only his name, the wake word, his open question, or a direct reply to
-      // the question he just asked. Nothing else, and never a clarifying line.
-      const replyOk = asFred && !mid && (input.pending || input.repliesToQuestion);
-      if (named) { action = 'answer'; reason = 'guest mode: his name'; }
-      else if (wake && !other) { action = 'answer'; reason = 'guest mode: wake word'; }
-      else if (replyOk && addressed !== 'no') { action = 'answer'; reason = input.pending ? 'guest mode: answer to his open question' : 'guest mode: reply to his question'; }
+    let action = 'silent', reason;
+    const g = guestMode ? 'guest mode: ' : '';
+    if (named) { action = 'answer'; reason = `${g}his name`; }
+    else if (other) reason = `${g}another voice, no name`;
+    else if (wake) { action = 'answer'; reason = `${g}wake word`; }
+    else if (toWhom) reason = `${g}said to ${toWhom}`;
+    else if (pending || reply || opened) {
+      if (mid && guestMode && !opened) reason = 'guest mode: voice not sure enough to count as a reply';
       else {
-        action = 'silent';
-        reason = other ? 'guest mode: another voice, no name'
-          : mid && (input.pending || input.repliesToQuestion) ? 'guest mode: voice not sure enough to count as a reply'
-          : 'guest mode: no name';
+        action = 'answer';
+        reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : 'reply to his question');
       }
-      why.push('guest mode');
-    } else {
-      if (other) action = addressed === 'yes' ? 'answer' : 'silent';
-      else if (addressed === 'yes' || addressed === 'likely') action = 'answer';
-      else if (addressed === 'unsure') {
-        // One short neutral line only for a real question/request the ears were sure of.
-        const fragment = words(text).length <= 3;
-        action = looksLikeRequest(text) && !fragment && input.confidence !== 'low' ? 'brief' : 'silent';
-      } else action = 'silent';
-      reason = action === 'answer' ? `answered: ${why[0]}`
-        : action === 'brief' ? 'not sure it was for him: one short line'
-        : other ? 'another voice, not talking to him'
-        : addressed === 'unsure' ? 'not sure it was for him, not a clear request'
-        : 'not addressed to him';
-    }
+    } else reason = about ? `${g}talks about him, not to him` : `${g}no name, not a reply to his question`;
+    if (guestMode) why.push('guest mode');
 
     // Language: English to Fred unless he asked; a guest who talks to him
     // directly gets their own language, for that answer only.

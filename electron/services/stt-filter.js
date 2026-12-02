@@ -192,6 +192,62 @@ function isPromptEcho(text, prompt) {
   return false;
 }
 
+// ── 5. language from the words themselves ──
+// Whisper's language guess on a short clip is shaky: Fred's English
+// ("I was wondering, how is your ears doing now…", "Hey Hannibal, go back to
+// sleep.") came back as Dutch. The words settle it: count common function
+// words of each of Fred's languages. → { lang: 'en'|'nl'|'fr'|'es'|null, hits }
+const STOPWORDS = {
+  en: 'the a an and or but is are was were be been am i you he she it we they me my your his her our their this that these those what when where who why how which do does did have has had will would can could should not no yes to of in on at for with from by about just now then there here so if go back going sleep wondering doing'.split(' '),
+  nl: 'de het een en of maar is zijn was waren ben ik je jij hij zij wij we ze mij mijn jouw zijn haar ons dit dat deze die wat wanneer waar wie waarom hoe welke doe doet deed heb heeft had zal zou kan kun moet niet geen ja nee naar van in op aan voor met uit door over even nu dan daar hier dus als ook nog wel maar zo heel graag alsjeblieft dank bedankt goed'.split(' '),
+  fr: 'le la les un une et ou mais est sont était être suis je tu il elle nous vous ils elles moi mon ma mes ton ta ce cette ces que quoi quand où qui pourquoi comment quel fais fait avoir ai as a pas non oui à de du des en dans sur pour avec par très bien merci aussi plus'.split(' '),
+  es: 'el la los las un una y o pero es son era ser estoy soy yo tú él ella nosotros vosotros ellos me mi mis tu su este esta estos que qué cuando dónde quién por porque cómo cuál hago hace tengo tiene no sí a de del en sobre para con muy bien gracias también más'.split(' '),
+};
+const STOPSETS = Object.fromEntries(Object.entries(STOPWORDS).map(([k, v]) => [k, new Set(v)]));
+// Words that look the same in two languages say nothing.
+const SHARED = new Set(Object.keys(STOPSETS).flatMap((a) => [...STOPSETS[a]].filter((w) => Object.keys(STOPSETS).some((b) => b !== a && STOPSETS[b].has(w)))));
+function textLanguage(text) {
+  const words = String(text || '').toLowerCase().normalize('NFC').replace(/[^\p{L}\s']/gu, ' ').split(/\s+/).filter(Boolean)
+    .flatMap((w) => w.split("'")).filter(Boolean);
+  const hits = { en: 0, nl: 0, fr: 0, es: 0 };
+  for (const w of words) if (!SHARED.has(w)) for (const k of Object.keys(hits)) if (STOPSETS[k].has(w)) hits[k]++;
+  const ranked = Object.entries(hits).sort((a, b) => b[1] - a[1]);
+  const [best, second] = ranked;
+  // Clear enough: at least 2 words of it, and at least twice the runner-up.
+  const lang = best[1] >= 2 && best[1] >= 2 * second[1] ? best[0] : null;
+  return { lang, hits };
+}
+
+// The language to report for a line: Whisper's guess, unless the words clearly
+// say another of Fred's languages. → 'en' | 'nl' | 'fr' | 'es' | the guess as given
+const LANG_CODES = { english: 'en', dutch: 'nl', french: 'fr', spanish: 'es', german: 'de', italian: 'it', portuguese: 'pt', icelandic: 'is' };
+function tagLanguage(whisperLang, text) {
+  const guess = LANG_CODES[String(whisperLang || '').toLowerCase()] || String(whisperLang || '').toLowerCase() || null;
+  const t = textLanguage(text);
+  if (t.lang && t.lang !== guess) return t.lang;
+  return guess;
+}
+
+// ── 6. writing that is never one of Fred's languages ──
+// Icelandic / Faroese letters (ð þ), Cyrillic, Greek, Arabic, Hebrew, CJK,
+// Hangul, Thai… Whisper writes these for TV or game audio ("Er að því sér að
+// þau?"), also when told to transcribe in English. → the script name, or null
+function foreignScript(text) {
+  const t = String(text || '');
+  if (/[ðþÐÞ]/.test(t)) return 'icelandic';
+  // Icelandic without its own letters ("Hún er hann."): two of its common words.
+  if ((t.toLowerCase().match(/(?:^|[^\p{L}])(?:hún|hann|ekki|ég|eru|þetta|mjög|líka|núna|hvernig|takk|já)(?=$|[^\p{L}])/gu) || []).length >= 2) return 'icelandic';
+  if (/\p{Script=Cyrillic}/u.test(t)) return 'cyrillic';
+  if (/\p{Script=Greek}/u.test(t)) return 'greek';
+  if (/\p{Script=Arabic}/u.test(t)) return 'arabic';
+  if (/\p{Script=Hebrew}/u.test(t)) return 'hebrew';
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(t)) return 'cjk';
+  if (/\p{Script=Hangul}/u.test(t)) return 'korean';
+  if (/\p{Script=Thai}/u.test(t)) return 'thai';
+  if (/\p{Script=Devanagari}/u.test(t)) return 'devanagari';
+  return null;
+}
+
 // ── logging: one line per drop, in the Hannibal logs folder ──
 const LOG_FILE = process.env.HANNIBAL_STT_DROP_LOG || path.join(os.homedir(), 'Library', 'Logs', 'Hannibal', 'stt-dropped.log');
 function logDrop(entry, log = console.log, file = LOG_FILE) {
@@ -201,4 +257,4 @@ function logDrop(entry, log = console.log, file = LOG_FILE) {
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.appendFileSync(file, JSON.stringify(line) + '\n'); } catch (_) {}
 }
 
-module.exports = { LIMITS, audioStats, audioVerdict, compressionRatio, segmentsOf, keepSegments, loadBlocklist, applyBlocklist, similarity, norm, rateConfidence, judge, isPromptEcho, logDrop };
+module.exports = { textLanguage, tagLanguage, foreignScript, LIMITS, audioStats, audioVerdict, compressionRatio, segmentsOf, keepSegments, loadBlocklist, applyBlocklist, similarity, norm, rateConfidence, judge, isPromptEcho, logDrop };
