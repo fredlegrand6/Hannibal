@@ -193,14 +193,29 @@ async function desktopCandidates(deps, wanted) {
   // thread card, a sidebar entry), then look again.
   if (wanted && !/^\d+$/.test(String(wanted).trim()) && !pickSession(cands, wanted).pick) {
     const op = findOpener(items, wanted);
+    // The click is a real mouse click at Claude's coordinates: only when Claude
+    // is really frontmost, else it would land in whatever app is in front.
+    let inFront = false;
     if (op) {
-      await deps.hands.call('activate', { pid }).catch(() => ({}));
+      for (let t = 1; t <= 2 && !inFront; t++) {
+        await deps.osa(`tell application id "${DESKTOP_BUNDLE}" to activate`).catch(() => '');
+        await deps.hands.call('activate', { pid }).catch(() => ({}));
+        for (let i = 0; i < 14 && !inFront; i++) {
+          const f = await deps.hands.call('front').catch(() => ({}));
+          inFront = Number(f.pid) === Number(pid);
+          if (!inFront) await deps.sleep(150);
+        }
+        if (deps.aborted && deps.aborted()) return [];
+      }
+      if (!inFront) { try { log('open', false, `Claude did not come to the front, so “${op.text.slice(0, 80)}” was not clicked`, wanted); } catch (_) {} }
+    }
+    if (op && inFront) {
       await deps.hands.call('click', { x: op.frame.x + Math.min(op.frame.w / 2, 60), y: op.frame.y + op.frame.h / 2, button: 'left', count: 1 });
       await deps.sleep(1200);
       items = await desktopDump(deps, pid);
       cands = make(items);
       try { log('open', !!pickSession(cands, wanted).pick, `clicked “${op.text.slice(0, 80)}”`, wanted); } catch (_) {}
-    } else {
+    } else if (!op) {
       try { log('open', false, `nothing on screen called “${wanted}”`, wanted); } catch (_) {}
     }
   }
@@ -263,6 +278,9 @@ function sameComposer(comps, target) {
   const tf = target.box.frame;
   const dist = (c) => Math.abs(c.box.frame.x - tf.x) + Math.abs(c.box.frame.y - tf.y);
   const same = comps.filter((c) => c.kind === target.kind && (!target.title || norm(c.title) === norm(target.title)));
+  // A named thread is only ever that thread: if it closed or another one took
+  // its place, there is no box (never a differently named one nearby).
+  if (target.title) return same.sort((a, b) => dist(a) - dist(b))[0] || null;
   return (same.length ? same : comps.filter((c) => c.kind === target.kind && dist(c) < 120)).sort((a, b) => dist(a) - dist(b))[0] || null;
 }
 
@@ -368,6 +386,7 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
       for (let attempt = 1; attempt <= 3; attempt++) {
         const st = await desktopState(deps, c.pid, c.composer).catch(() => ({}));
         if (st.composer) boxFrame = st.composer.box.frame;
+        else if (c.composer.title) { step('focus', false, `${c.label} is no longer on screen`); return `${c.label} is no longer open on screen, so nothing was pasted.`; }
         if (deps.aborted()) return 'stopped';
         await deps.hands.call('click', { x: boxFrame.x + Math.min(40, boxFrame.w / 2), y: boxFrame.y + boxFrame.h / 2, button: 'left', count: 1 });
         const got = await waitFor(async () => { const s = await focusState(); why = s; return s === 'yes' || s === 'unknown' ? s : null; }, 1500);
@@ -380,6 +399,12 @@ async function pasteToClaudeCode(deps, { text, session, wait_seconds: waitS } = 
     // Safety re-check (as in every computer action): right before a keystroke,
     // Claude must still be in front with the prompt box focused.
     const guard = async (what) => {
+      // A named thread must still be the one in that pane (it may have been
+      // closed or swapped for another thread at the same spot).
+      if (c.composer.title) {
+        const st = await desktopState(deps, c.pid, c.composer).catch(() => ({}));
+        if (!st.composer) { step(`guard:${what}`, false, `${c.label} is no longer on screen`); return `Stopped before ${what}: ${c.label} is no longer open on screen. Nothing was ${what === 'send' ? 'sent' : 'pasted'} there.`; }
+      }
       const s = await focusState();
       if (s === 'yes' || s === 'unknown') return null;
       step(`guard:${what}`, false, s);

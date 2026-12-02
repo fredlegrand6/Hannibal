@@ -1079,6 +1079,38 @@ test('Fred\'s test: a named thread that is not open → opened by clicking its n
   assert.strictEqual(w2.st.sent.length, 0);
 });
 
+test('Codex P1: a named thread replaced by another one in the same spot is never pasted into', async () => {
+  let w;
+  w = projectWorld({ threads: [{ title: 'Support parent companies over customer BVs', x: 1098, w: 819 }] });
+  const orig = w.onClick;
+  // as soon as Hannibal clicks into the box, the pane switches to another thread at the same position
+  w.onClick = (a) => { w.st.threads = [{ title: 'Fix invoice export', x: 1098, w: 819 }]; orig(a); };
+  const r = await wire(makeComputer(w)).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies' });
+  assert.notStrictEqual(r.status, 'ok', r.content);
+  assert.strictEqual(w.st.sent.length, 0, 'nothing sent');
+  assert.ok(!w.st.boxes.t0, 'nothing pasted into “Fix invoice export”');
+  // the pure helper: a different title is no match, an untitled target may still be found by position
+  const st = { boxes: {}, busy: {} };
+  const a = cc.desktopComposers(projectTree({ st })).find((c) => c.kind === 'thread');
+  const b = cc.desktopComposers(projectTree({ st, threads: [{ title: 'Fix invoice export', x: 1098, w: 819 }] }));
+  assert.strictEqual(cc.sameComposer(b, a), null);
+  assert.ok(cc.sameComposer(b, { ...a, title: '' }));
+});
+
+test('Codex P1: a thread opener is never clicked while Claude is not in front', async () => {
+  let w;
+  w = projectWorld({ threads: [{ title: 'Fix invoice export', x: 1098, w: 819 }], listed: ['Support parent companies over customer BVs'],
+    onOpen: (title) => { w.st.threads = [{ title, x: 1098, w: 819 }]; } });
+  const hcall = w.hands.call;
+  w.hands.call = async (cmd, a = {}) => (cmd === 'activate' ? (w.calls.push({ cmd, ...a }), { ok: false }) : hcall(cmd, a));   // activation fails, Chrome stays in front
+  const c = makeComputer(w);
+  const r = await wire(c).run('computer.pasteToClaudeCode', { text: BRIEF3, session: 'Support parent companies over customer BVs' });
+  assert.notStrictEqual(r.status, 'ok');
+  assert.ok(!w.calls.some((x) => x.cmd === 'click'), 'no click landed in Chrome');
+  assert.strictEqual(w.st.sent.length, 0);
+  assert.ok(/pasteToClaudeCode\.open.*did not come to the front/.test(fs.readFileSync(c._logFile, 'utf8')));
+});
+
 (async () => {
   for (const t of tests) {
     try { await t.fn(); passed++; console.log(`  ✓ ${t.name}`); }
