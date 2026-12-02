@@ -285,7 +285,9 @@ final class Session {
     player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       guard let self = self else { return }
       DispatchQueue.main.async {
-        guard !self.closed, ep == self.epoch else { return }   // a flushed queue after a device change: not "heard"
+        // A queue flushed because the engine stopped (device change) or was
+        // restarted is not "heard": the rebuild plays the rest.
+        guard !self.closed, ep == self.epoch, self.engine.isRunning else { return }
         self.items.removeAll { $0.id == id }
         finish(id)
       }
