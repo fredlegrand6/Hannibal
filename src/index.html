@@ -262,6 +262,18 @@
   .who-row.other .m b { color: var(--gold); }
   .who-row.fred .m b { color: var(--cyan); }
 
+  /* ── SPEAKER (which speaker his voice goes to; electron/services/speaker-pin.js) ── */
+  .panel.speaker { flex: 0 0 auto; }
+  .spk-select { width: 100%; margin-top: 6px; background: rgba(0,229,255,0.04); color: #cdd6de;
+                border: 1px solid rgba(0,229,255,0.25); border-radius: 4px; padding: 5px 6px; font-size: 11px; }
+  .spk-note { margin-top: 6px; font-size: 10.5px; line-height: 1.35; color: var(--muted); }
+  .spk-note.bad { color: var(--gold); }
+  .spk-banner { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 50; max-width: 620px;
+                padding: 10px 14px; border-radius: 6px; border: 1px solid var(--gold); background: rgba(20,16,8,0.94);
+                color: #f2e6cf; font-size: 13px; line-height: 1.4; box-shadow: 0 0 24px rgba(212,162,76,0.3); display: none; }
+  .spk-banner b { color: var(--gold); }
+  .spk-banner .said { margin-top: 6px; color: #fff; }
+
   /* ── AGENTS panel (live Claude Code sessions) ── */
   .panel.agents { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .agents .panel-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; }
@@ -478,6 +490,15 @@
           <button class="qa" data-cmd="forget my voice">Forget my voice</button>
         </div>
         <div class="who-list" id="whoList"></div>
+      </div>
+    </div>
+
+    <div class="panel speaker">
+      <div class="panel-h">SPEAKER</div>
+      <div class="panel-body">
+        <div class="stat-row"><span class="k">Talking on</span><span class="v" id="spkNow">—</span></div>
+        <select class="spk-select" id="spkSelect" title="Pin the speaker Hannibal talks on"></select>
+        <div class="spk-note" id="spkNote"></div>
       </div>
     </div>
 
@@ -961,6 +982,46 @@
     }
     pollWho();
     setInterval(pollWho, 5000);
+
+    // ── SPEAKER: pin the speaker he talks on. Pinned = he stays there whatever
+    // the Mac's sound does; unplugged = his words show up here, he doesn't
+    // play them on another speaker. Same as "Hannibal, use the … speaker".
+    const escA = (v) => String(v == null ? '' : v).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const spkNow = $('#spkNow'), spkSelect = $('#spkSelect'), spkNote = $('#spkNote');
+    const spkBanner = document.createElement('div');
+    spkBanner.className = 'spk-banner'; document.body.appendChild(spkBanner);
+    let spkBannerTimer = null;
+    function showSpeakers(st) {
+      if (!st) return;
+      const outs = st.outputs || [];
+      const opts = [`<option value="">Follow the Mac${st.macDefault ? ` (now: ${escA(st.macDefault)})` : ''}</option>`]
+        .concat(outs.map((o) => `<option value="${escA(o.uid)}"${o.uid === st.pinned ? ' selected' : ''}>${escA(o.name)} · ${escA(o.transport || '')}</option>`));
+      if (st.pinned && !outs.find((o) => o.uid === st.pinned)) opts.push(`<option value="${escA(st.pinned)}" selected>${escA(st.pinnedName || st.pinned)} · not connected</option>`);
+      spkSelect.innerHTML = opts.join('');
+      if (!st.pinned) spkSelect.value = '';
+      const missing = st.pinned && !st.pinnedPresent;
+      spkNow.textContent = missing ? 'nothing (speaker gone)' : (st.pinned ? st.pinnedName : (st.playingOn || st.macDefault || '—'));
+      spkNote.className = 'spk-note' + (missing ? ' bad' : '');
+      spkNote.textContent = !st.helper ? 'Voice helper is not running: he plays through the app.'
+        : missing ? `${st.pinnedName} is not connected. He writes here instead of talking until it is back.`
+        : st.pinned ? 'Pinned: he stays on this speaker, whatever the Mac does.' : 'Not pinned: he follows the Mac\'s sound output.';
+      if (!missing) spkBanner.style.display = 'none';
+    }
+    spkSelect.addEventListener('change', async () => {
+      const o = spkSelect.selectedOptions[0];
+      const name = o && o.value ? o.textContent.replace(/ · .*$/, '') : '';
+      showSpeakers(await window.hannibal.vioPin(spkSelect.value, name));
+    });
+    window.addEventListener('hannibal:speakers', (e) => showSpeakers(e.detail));
+    window.addEventListener('hannibal:speaker-missing', (e) => {
+      const d = e.detail || {};
+      spkBanner.innerHTML = `<b>${escA(d.name || 'Your speaker')} is not connected.</b> I'm not talking on another speaker, so here is what I said:`
+        + `<div class="said">${escA(d.text || '')}</div>`;
+      spkBanner.style.display = 'block';
+      clearTimeout(spkBannerTimer);
+      spkBannerTimer = setTimeout(() => { spkBanner.style.display = 'none'; }, Math.max(8000, String(d.text || '').length * 90));
+    });
+    window.hannibal.vioSpeakers && window.hannibal.vioSpeakers().then(showSpeakers).catch(() => {});
 
     // Quick Actions → run command as if spoken
     $$('.qa').forEach((b) => b.addEventListener('click', () => {

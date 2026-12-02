@@ -20,7 +20,14 @@
 //     with a time limit. A failure is logged with its stage, recovered
 //     (rebuild the output) and retried once; then the sentence is skipped.
 //   • runQueue       — plays sentences in order; one bad sentence can never
-//     hold up the ones after it.
+//     hold up the ones after it. A silence of more than ~300 ms between two
+//     sentences of one reply is reported (onGap → voice.dropouts "gaps").
+//
+// Pinned speaker (2 Dec 2026): when Fred pinned a speaker, his voice goes
+// there or nowhere. The helper answers { missing } when it is unplugged, and
+// the page only plays when it can reach that same speaker (setSinkId). Else
+// the sentence is shown on screen (onMissing) — never played on the MacBook
+// speakers nobody is listening to.
 (function (root) {
   'use strict';
 
@@ -55,15 +62,24 @@
   }
 
   // ── the output AudioContext ──────────────────────────────────────────────
-  function createAudioOut({ makeContext, mediaDevices = null, log = () => {}, resumeMs = 1500, timers = realTimers, onDeviceChange = () => {} } = {}) {
-    let ctx = null, dirty = '', deviceLabel = '', builds = 0;
+  // sinkName() → the pinned speaker's name ('' = follow the Mac). The page
+  // output is pointed at the output device whose label contains that name.
+  function createAudioOut({ makeContext, mediaDevices = null, log = () => {}, resumeMs = 1500, timers = realTimers, onDeviceChange = () => {}, sinkName = () => '' } = {}) {
+    let ctx = null, dirty = '', deviceLabel = '', builds = 0, outs = [];
 
+    const sinkFor = (name) => {
+      const n = String(name || '').toLowerCase();
+      return n ? outs.find((o) => o.deviceId !== 'default' && String(o.label || '').toLowerCase().includes(n)) : null;
+    };
     function build(why) {
       const old = ctx; ctx = null;
       if (old) { try { const p = old.close(); if (p && p.catch) p.catch(() => {}); } catch (_) {} }
       ctx = makeContext();
       builds++; dirty = '';
-      if (why) log(`audio output rebuilt (${why}) → ${deviceLabel || 'default output'}`);
+      const want = sinkName();
+      const sink = sinkFor(want);
+      if (sink && ctx.setSinkId) { try { const p = ctx.setSinkId(sink.deviceId); if (p && p.catch) p.catch((e) => log(`could not point the voice at ${want}: ${e.message}`)); } catch (_) {} }
+      if (why) log(`audio output rebuilt (${why}) → ${sink ? sink.label : (deviceLabel || 'default output')}`);
       const mine = ctx;
       try { mine.onstatechange = () => { if (ctx === mine && mine.state !== 'running') log(`audio output is ${mine.state}`); }; } catch (_) {}
       return ctx;
@@ -89,7 +105,7 @@
     async function refreshDevice() {
       if (!mediaDevices || !mediaDevices.enumerateDevices) return deviceLabel;
       try {
-        const outs = (await mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+        outs = (await mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
         const d = outs.find((o) => o.deviceId === 'default') || outs[0];
         deviceLabel = d ? String(d.label || '').replace(/^Default - /, '') : '';
       } catch (_) {}
@@ -109,7 +125,10 @@
       rebuild: (why) => build(why || 'asked'),
       markDirty: (why) => { dirty = why || 'asked'; },
       deviceChanged,
-      device: () => deviceLabel || 'default output',
+      refreshDevice,
+      // Can the page reach the pinned speaker? (no pin = always)
+      canReach: (name) => !name || !!sinkFor(name),
+      device: () => { const s = sinkFor(sinkName()); return s ? s.label : (deviceLabel || 'default output'); },
       get builds() { return builds; },
     };
   }
@@ -160,13 +179,16 @@
   // stop() bumps it. After EVERY wait (voice request, decode, recovery,
   // preparing the output, the helper) the sentence checks it and gives up
   // without playing anything, so a "Hannibal stop" during any of them is honoured.
-  function createSpeaker({ tts, decode, playVio = null, useVio = () => !!playVio, prepare = null, playPage, recover = async () => {}, onDrop = () => {}, ttsMs = 45000, decodeMs = 8000, timers = realTimers } = {}) {
+  // pageAllowed() → false while a pinned speaker can't be reached by the page:
+  // the sentence goes to onMissing(text) (on screen) instead of a wrong speaker.
+  function createSpeaker({ tts, decode, playVio = null, useVio = () => !!playVio, prepare = null, playPage, recover = async () => {}, onDrop = () => {}, pageAllowed = () => true, onMissing = () => {}, ttsMs = 45000, decodeMs = 8000, timers = realTimers } = {}) {
     let current = null, generation = 0;
 
     async function speak(text, { prefetched = null, isCurrent = () => true } = {}) {
       const myGen = generation;
       const cut = () => myGen !== generation || !isCurrent();
       const said = String(text || '').slice(0, 80);
+      const missing = (why) => { try { onMissing(String(text || ''), why); } catch (_) {} return { missing: true }; };
       const drop = (stage, e, recovered, path = 'page') => { try { onDrop({ stage, error: (e && e.message) || String(e), recovered, path, text: said }); } catch (_) {} };
 
       // 1. TTS request
@@ -202,13 +224,18 @@
       const ms = Math.round((audioBuf.duration || 0) * 1000);
 
       // 3a. the echo-cancelling helper (desk only); a device change gets one more go there
+      // (the helper itself already carries on mid-sentence after most device changes)
       if (playVio && useVio()) {
+        const startedAt = timers.now();
         let r = await playVio(bytes, ms);
-        if (r && r.retryable && !r.ok && !r.stopped && !cut()) r = await playVio(bytes, ms);
-        if (r && (r.ok || r.stopped)) return r.ok ? { ok: true, path: 'helper' } : { stopped: true };
+        if (r && r.retryable && !r.ok && !r.stopped && !r.missing && !cut()) r = await playVio(bytes, ms);
+        if (r && (r.ok || r.stopped)) return r.ok ? { ok: true, path: 'helper', startedAt } : { stopped: true };
         if (cut()) return { stopped: true };
+        if (r && r.missing) return missing(r.error || 'pinned speaker missing');
+        if (!pageAllowed()) { drop('play', new Error((r && r.error) || 'no answer from the voice helper'), false, 'helper'); return missing('the page cannot reach the pinned speaker'); }
         drop('play', new Error((r && r.error) || 'no answer from the voice helper'), true, 'helper');   // the page plays it instead
       }
+      if (!pageAllowed()) return missing('the page cannot reach the pinned speaker');
 
       // 3b. the page, with one recovery + retry
       let lastErr = null;
@@ -221,13 +248,14 @@
             ctx = await prepare();               // resume / rebuild the output: can take a moment
             if (cut()) return { stopped: true }; // stopped meanwhile: play nothing
           }
+          const startedAt = timers.now();
           h = await playPage(audioBuf, ctx);
           if (cut()) { try { h.stop(); } catch (_) {} return { stopped: true }; }
           current = h;
           const r = await h.promise;
           if (r && r.stopped) return { stopped: true };
           if (lastErr) drop(lastErr.stage || 'play', lastErr, true);
-          return { ok: true, path: 'page' };
+          return { ok: true, path: 'page', startedAt };
         } catch (e) {
           if (cut()) return { stopped: true };
           lastErr = e;
@@ -251,8 +279,11 @@
   // the queue never stays locked; waiting for more text is capped by idleCapMs.
   // generation() (the speaker's): a stop bumps it, and the queue then ends and
   // calls clear() so nothing queued behind the stopped sentence plays.
-  async function runQueue({ next, more, speak, isCurrent = () => true, generation = () => 0, clear = () => {}, onDrop = () => {}, onAbandon = () => {}, itemCapMs = 150000, idleCapMs = 120000, pollMs = 40, timers = realTimers }) {
-    let idleSince = timers.now(), played = 0, dropped = 0, gen = generation();
+  // Gaps: after a sentence ends, the next one should start at once. The time
+  // from "it could have started" (the previous one ended, and this one was
+  // already queued) to "it started" (speak's startedAt) over gapMs → onGap.
+  async function runQueue({ next, more, speak, isCurrent = () => true, generation = () => 0, clear = () => {}, onDrop = () => {}, onAbandon = () => {}, onGap = () => {}, gapMs = 300, itemCapMs = 150000, idleCapMs = 120000, pollMs = 40, timers = realTimers }) {
+    let idleSince = timers.now(), played = 0, dropped = 0, gen = generation(), lastEnd = 0, gaps = 0;
     const sleep = (ms) => new Promise((r) => timers.setTimeout(r, ms));
     const live = () => isCurrent() && generation() === gen;
     while (live()) {
@@ -262,11 +293,17 @@
         if (timers.now() - idleSince > idleCapMs) { try { onDrop({ stage: 'queue', error: `waited ${idleCapMs} ms for the rest of the reply`, recovered: false }); } catch (_) {} break; }
         await sleep(pollMs); continue;
       }
+      const ready = Math.max(lastEnd, Number(item && item.queuedAt) || 0);
       try {
         const r = await withTimeout(speak(item), itemCapMs, 'queue', 'one sentence', timers);
         if (r && r.dropped) dropped++; else if (r && r.ok) played++;
+        if (r && r.ok && lastEnd && r.startedAt) {
+          const gap = r.startedAt - ready;
+          if (gap > gapMs) { gaps++; try { onGap({ gapMs: gap, text: String((item && item.text) || '').slice(0, 80), path: r.path }); } catch (_) {} }
+        }
+        lastEnd = r && r.ok ? timers.now() : 0;
       } catch (e) {
-        dropped++;
+        dropped++; lastEnd = 0;
         try { onAbandon(); } catch (_) {}
         gen = generation();                     // our own cut-off, not Fred's stop: carry on
         try { onDrop({ stage: 'queue', error: e.message, recovered: false, text: String((item && item.text) || '').slice(0, 80) }); } catch (_) {}
@@ -276,7 +313,7 @@
     const cancelled = !live();
     // Stopped (not just a newer reply taking over, which owns the queue now): drop what was waiting.
     if (generation() !== gen) { try { clear(); } catch (_) {} }
-    return { played, dropped, ...(cancelled ? { cancelled: true } : {}) };
+    return { played, dropped, gaps, ...(cancelled ? { cancelled: true } : {}) };
   }
 
   const api = { VoiceDrop, clipLimitMs, withTimeout, createAudioOut, playBuffer, createSpeaker, runQueue, HARD_CAP_MS };

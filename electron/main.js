@@ -1461,8 +1461,27 @@ function startTelegram() {
 }
 
 // Hannibal's mouth + ears on Apple voice processing, so Fred can talk over him.
-const voiceIO = createVoiceIO({ send: (ch, data) => { try { win && win.webContents.send(ch, data); } catch (_) {} } });
+// Fred can pin the speaker he talks on (services/speaker-pin.js); a device
+// change he rode out is written to the dropout log as "carried on".
+const { createSpeakerPref, matchSpeaker, describe: describeSpeaker } = require('./services/speaker-pin');
+const speakerPref = createSpeakerPref();
+const voiceIO = createVoiceIO({
+  send: (ch, data) => { try { win && win.webContents.send(ch, data); } catch (_) {} },
+  pref: speakerPref,
+  onResumed: (j) => voiceDrops.record({ where: 'desk', stage: 'play', error: `audio device changed — carried on at ${Number(j.at || 0).toFixed(1)} s`, device: j.device, recovered: true, path: 'helper' }),
+});
 voiceIO.register(ipcMain);
+// voice.speaker: "Hannibal, which speaker are you on?"
+ipcMain.handle('voice:speaker', async () => describeSpeaker(await voiceIO.refreshSpeakers()));
+// voice.pinSpeaker: "use the Realtek speaker" / "follow the Mac".
+ipcMain.handle('voice:pin-speaker', async (_e, name) => {
+  const st = await voiceIO.refreshSpeakers();
+  const m = matchSpeaker(st.outputs, name);
+  if (m.follow) return { ok: true, ...voiceIO.pin('', ''), summary: 'Unpinned: I follow the Mac\'s sound output again.' };
+  if (!m.device) return { ok: false, error: m.none, options: m.options, summary: `I couldn't tell which speaker you mean (${m.none}). I can see: ${(m.options || []).join(', ') || 'none'}.` };
+  const r = voiceIO.pin(m.device.uid, m.device.name);
+  return { ...r, summary: `Pinned: I'll talk on ${m.device.name} from now on, and if it's gone I'll show my words on screen instead.` };
+});
 
 app.whenReady().then(async () => {
   voiceIO.start().catch((e) => console.warn('[voice-io] start failed', e.message));

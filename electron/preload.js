@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('hannibal', {
   vioWarm: () => ipcRenderer.invoke('vio:warm'),
   vioRelease: () => ipcRenderer.invoke('vio:release'),
   vioClip: (ms) => ipcRenderer.invoke('vio:clip', ms),
+  vioSpeakers: () => ipcRenderer.invoke('vio:speakers'),                  // -> { helper, pinned, pinnedName, pinnedPresent, macDefault, outputs }
+  vioPin: (uid, name) => ipcRenderer.invoke('vio:pin', uid, name),        // "" = follow the Mac
+  onVioSpeakers: (cb) => ipcRenderer.on('vio:speakers', (_e, m) => cb(m)),
   onVioLevel: (cb) => ipcRenderer.on('vio:level', (_e, m) => cb(m)),
   onVioReady: (cb) => ipcRenderer.on('vio:ready', (_e, m) => cb(m)),     // -> Uint8Array (MP3 bytes)
   // Voice dropouts: log one (stage/error/device) · read them back · the Mac woke up.
