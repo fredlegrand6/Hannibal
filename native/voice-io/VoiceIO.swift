@@ -124,6 +124,17 @@ var preferredUID = ""      // "" = follow the Mac's default output
 var preferredName = ""     // remembered so "your X is not connected" can name it
 func pinnedDevice() -> OutDev? { preferredUID.isEmpty ? nil : outputDevices().first { $0.uid == preferredUID } }
 struct PinnedMissing: Error {}
+// false = a speaker is pinned and it is not there
+func pinOutput(_ engine: AVAudioEngine) -> Bool {
+  if preferredUID.isEmpty { return true }
+  guard let dev = pinnedDevice() else { return false }
+  var id = dev.id
+  if let au = engine.outputNode.audioUnit {
+    let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
+    if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]) }
+  }
+  return true
+}
 func speakerStatus() -> [String: Any] {
   let outs = outputDevices(), def = macDefaultOutput()
   let pinned = preferredUID.isEmpty ? nil : outs.first { $0.uid == preferredUID }
@@ -170,7 +181,7 @@ final class Session {
     try input.setVoiceProcessingEnabled(true)
     // A pinned speaker: play there and nowhere else (set AFTER voice processing
     // is on, tested on Fred's Mac: before, the engine ignores it).
-    if !pinOutput() { try? input.setVoiceProcessingEnabled(false); throw PinnedMissing() }
+    if !pinOutput(engine) { try? input.setVoiceProcessingEnabled(false); throw PinnedMissing() }
     if #available(macOS 14.0, *) {
       // Don't turn other apps (music, calls) down while he talks.
       input.voiceProcessingOtherAudioDuckingConfiguration =
@@ -199,17 +210,6 @@ final class Session {
     }
   }
 
-  // false = a speaker is pinned and it is not there
-  func pinOutput() -> Bool {
-    if preferredUID.isEmpty { return true }
-    guard let dev = pinnedDevice() else { return false }
-    var id = dev.id
-    if let au = engine.outputNode.audioUnit {
-      let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
-      if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]) }
-    }
-    return true
-  }
   func currentDevice() -> AudioObjectID {
     var cur = AudioObjectID(0); var size = UInt32(4)
     if let au = engine.outputNode.audioUnit { AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &size) }
@@ -223,7 +223,7 @@ final class Session {
     epoch += 1
     player.stop()
     chunks.removeAll(); items.removeAll(); scheduledEnd = 0; playedFrames = 0
-    if !pinOutput() { return false }
+    if !pinOutput(engine) { return false }
     engine.disconnectNodeOutput(player)
     playFormat = engine.outputNode.inputFormat(forBus: 0)
     if playFormat.sampleRate == 0 { playFormat = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)! }
