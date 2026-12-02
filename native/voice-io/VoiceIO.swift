@@ -332,6 +332,7 @@ var warmUntil = Date.distantPast   // a "warm" keeps the engine up a while for t
 
 func ensureSession() -> Session? {
   if let s = session { return s }
+  if !preferredUID.isEmpty && pinnedDevice() == nil { emit(["ev": "error", "error": missingText()]); return nil }   // don't spend 2 s finding out
   do {
     let s = try Session()
     session = s
