@@ -223,6 +223,30 @@ t('language lock: a line heard as Icelandic (TV, a game) is dropped, not redone 
   assert.deepStrictEqual(stt.languageLock({ detected: 'korean', redoText: 'hello there' }).keep, false);
 });
 
+// 2 Dec 06:30: Fred's "Hey Hannabo." and "Ás Bæn." heard as Icelandic and
+// dropped; his "Good." (1.4 s) tagged another voice and ignored.
+t('2 Dec: nearly-his-name and Fred\'s own voice survive the language lock; TV Icelandic still does not', () => {
+  for (const w of ['Hey Hannabo.', 'Hanniba', 'Hannibel', 'Annibal']) assert.strictEqual(stt.nearName(w), true, w);
+  for (const w of ['Ás Bæn.', 'Einat.', 'Hún er hann.', 'Er að því sér að þau?', 'Handa', 'Anna', 'Hvað er nýtt man?', 'Hannah']) assert.strictEqual(stt.nearName(w), false, w);
+  assert.strictEqual(stt.languageLock({ detected: 'icelandic', firstText: 'Hey Hannabo.', redoText: 'Hey Hannabo.' }).keep, true);
+  assert.strictEqual(stt.fixNearName('Hey Hannabo.'), 'Hey Hannibal.');
+  assert.strictEqual(stt.languageLock({ detected: 'icelandic', firstText: 'Einat.', redoText: 'I need it.', speaker: { tag: 'fred' } }).keep, true, "Fred's voice");
+  assert.strictEqual(stt.languageLock({ detected: 'icelandic', firstText: 'Hún er hann.', redoText: 'Who are you.', speaker: { tag: 'unknown' } }).keep, false, 'not sure → still dropped');
+  assert.strictEqual(stt.languageLock({ detected: 'icelandic', firstText: 'Hún er hann.', redoText: 'Who are you.', speaker: { tag: 'other' } }).keep, false);
+});
+
+t('a short clip is never "someone else", only "not sure"; a longer one still is', async () => {
+  const s = make();
+  s.enrolStart();
+  for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2));
+  s.enrolFinish();
+  const short = await s.tag(wav(9, 1.4));
+  assert.strictEqual(short.tag, 'unknown', JSON.stringify(short));
+  assert.strictEqual(short.why, 'short, not sure');
+  assert.strictEqual((await s.tag(wav(9, 3))).tag, 'other');
+  assert.strictEqual((await s.tag(wav(1, 1.4))).tag, 'fred', 'Fred on a short clip is still Fred');
+});
+
 t('Icelandic never gets through, even when Whisper was told to write English (barge-in clips)', async () => {
   const loud = Buffer.alloc(44 + 32000 * 3);
   for (let i = 44; i < loud.length - 1; i += 2) loud.writeInt16LE(Math.round(Math.sin(i / 9) * 9000), i);
