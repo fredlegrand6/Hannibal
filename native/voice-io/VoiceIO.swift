@@ -362,7 +362,8 @@ func rebuild(_ s: Session, why: String, fresh: Bool = false) {
   guard session === s else { return }
   let left = s.unfinished()          // from the last 50 ms tick, while it still ran
   let heard = Set(pending).subtracting(left.map { $0.id })
-  emit(["ev": "reconfigured", "why": why])
+  emit(["ev": "reconfigured", "why": why, "playedS": Double(s.playedFrames) / s.playFormat.sampleRate,
+        "queued": s.items.map { "\($0.id):\(Double($0.start) / s.playFormat.sampleRate)+\(Double($0.frames) / s.playFormat.sampleRate)" }])
   for id in heard { if pending.remove(id) != nil { emit(["ev": "done", "id": id]) } }
   // Don't spin: a speaker that keeps breaking the engine gets 4 goes in 15 s.
   rebuilds = rebuilds.filter { Date().timeIntervalSince($0) < 15 } + [Date()]
