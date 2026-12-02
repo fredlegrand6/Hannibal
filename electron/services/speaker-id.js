@@ -30,6 +30,7 @@ const { spawn } = require('child_process');
 
 const DIM = 192;
 const MIN_TAG_SECONDS = 1.0;      // shorter than this ("yes", "ja") → unknown
+const SURE_OTHER_SECONDS = 2.5;   // "someone else" only on at least this much speech
 const MIN_ENROL_SECONDS = 1.5;    // an enrolment sentence must be at least this long
 const MIN_ENROL_SAMPLES = 5;      // of the eight sentences, at least five good ones
 const MAX_SAMPLES = 40;           // "learn my voice better" keeps adding, up to this
@@ -214,8 +215,13 @@ function createSpeakerId({
     try { emb = embed ? await embed(wav) : null; } catch (_) { emb = null; }
     if (!emb) return { tag: 'unknown', score: 0, why: 'voice model not available', seconds: round2(secs) };
     const sim = cosine(emb, print.centroid);
+    const c = classify(sim);
+    // On a short clip the voice model is unsure: Fred's own "Hey Hannibal." and
+    // "Good." came back as sim 0.13-0.22 and were ignored as another voice
+    // (2 Dec). Under SURE_OTHER_SECONDS an "other" is only "not sure".
+    if (c.tag === 'other' && secs < SURE_OTHER_SECONDS) return { tag: 'unknown', score: 0, why: 'short, not sure', sim: round2(sim), seconds: round2(secs) };
     // seconds: guest mode only believes an "other" tag on enough speech (src/ears.js)
-    return { ...classify(sim), sim: round2(sim), seconds: round2(secs) };
+    return { ...c, sim: round2(sim), seconds: round2(secs) };
   }
 
   // { add: true } keeps the samples he already has ("learn my voice better").
@@ -345,4 +351,4 @@ function createSpeakerId({
   return { status, tag, enrolStart, enrolAdd, enrolFinish, enrolCancel, forget, record, recent, printFile, logFile };
 }
 
-module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, chunks, THRESHOLDS, TALK_SECONDS, CHUNK_SECONDS, ENROL_SENTENCES, MIN_TAG_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };
+module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, chunks, THRESHOLDS, TALK_SECONDS, CHUNK_SECONDS, ENROL_SENTENCES, MIN_TAG_SECONDS, SURE_OTHER_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };
