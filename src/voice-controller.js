@@ -122,11 +122,30 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // (after sleep, a speaker change, or when it gets stuck) without touching the mic.
   const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   const VP = window.VoicePlayer;
+  // The speaker Fred pinned (desk SPEAKER panel / voice.pinSpeaker): his voice
+  // goes there or nowhere. Kept up to date by the voice helper.
+  let pin = { name: '', present: false };
+  let helperSpeaker = '';   // the speaker the helper plays on (not the page's idea of the default)
   const audioOut = VP.createAudioOut({
     makeContext: () => new (window.AudioContext || window.webkitAudioContext)(),
     mediaDevices: navigator.mediaDevices || null,
     log: (m) => console.warn(`[voice] ${m}`),
+    sinkName: () => pin.name,
   });
+  const onSpeakers = (st) => {
+    if (!st) return;
+    helperSpeaker = st.playingOn || st.willPlayOn || helperSpeaker;
+    const was = `${pin.name}|${pin.present}`;
+    pin = { name: st.pinned ? (st.pinnedName || '') : '', present: !!st.pinnedPresent };
+    if (`${pin.name}|${pin.present}` !== was) {
+      console.warn(`[voice] speaker: ${pin.name ? `${pin.name} (pinned, ${pin.present ? 'connected' : 'NOT connected'})` : 'following the Mac'}`);
+      audioOut.markDirty('pinned speaker changed');
+      audioOut.refreshDevice();
+    }
+    try { window.dispatchEvent(new CustomEvent('hannibal:speakers', { detail: st })); } catch (_) {}
+  };
+  try { window.hannibal.onVioSpeakers && window.hannibal.onVioSpeakers(onSpeakers); } catch (_) {}
+  try { window.hannibal.vioSpeakers && window.hannibal.vioSpeakers().then(onSpeakers).catch(() => {}); } catch (_) {}
   // One sentence at a time through the voice helper or the page (see speakOne).
   const speaker = VP.createSpeaker({
     tts: (text) => window.hannibal.tts(text),
@@ -137,6 +156,12 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     playPage: (audioBuf, ctx) => playWithAmplitude(ctx, audioBuf),
     recover: async (why) => { audioOut.rebuild(why); await audioOut.ensure(); },
     onDrop: reportDrop,
+    // Pinned speaker unplugged (or out of the page's reach): show it, don't play it elsewhere.
+    pageAllowed: () => !pin.name || (pin.present && audioOut.canReach(pin.name)),
+    onMissing: (text, why) => {
+      console.warn(`[voice] not playing on another speaker (${why}) — on screen instead: ${String(text).slice(0, 60)}`);
+      try { window.dispatchEvent(new CustomEvent('hannibal:speaker-missing', { detail: { text, why, name: pin.name } })); } catch (_) {}
+    },
   });
 
   // Load the self-learning alias map from disk before any transcript is seen.
@@ -2658,7 +2683,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // is no silent gap between sentences (the player awaits these in order).
     const audio = window.hannibal.tts(s);
     audio.catch(() => {});
-    speakQueue.push({ text: s, audio });
+    speakQueue.push({ text: s, audio, queuedAt: Date.now() });   // queuedAt: for the gap check (runQueue)
     if (!speaking) playerRun = runPlayer();
   }
 
@@ -2683,6 +2708,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         },
         onAbandon: () => { speaker.stop(); if (vio) { try { window.hannibal.vioStop(); } catch (_) {} } },
         onDrop: reportDrop,
+        // > 300 ms of silence between two sentences of one reply: logged, so
+        // voice.dropouts can say how smooth he really sounded.
+        onGap: (g) => reportDrop({ stage: 'gap', error: `${Math.round(g.gapMs)} ms of silence before this sentence`, gapMs: g.gapMs, recovered: true, path: g.path, text: g.text }),
       });
     } catch (e) { console.warn('[voice] player failed', e); }
     finally {
@@ -2695,7 +2723,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // with the stage, the error and the speakers, so "did your voice drop out
   // today?" has a real answer (tool voice.dropouts).
   function reportDrop(d) {
-    const entry = { ...d, device: audioOut.device(), where: 'desk' };
+    // The helper plays on its own speaker; the page's default output was the
+    // wrong name in the log before ("recovered onto MacBook speakers").
+    const entry = { ...d, device: d.path === 'helper' ? (helperSpeaker || pin.name || audioOut.device()) : audioOut.device(), where: 'desk' };
     console.warn(`[voice-drop] ${entry.stage}: ${entry.error}${entry.recovered ? ' (recovered)' : ' (skipped)'} — ${entry.device}`);
     try { window.hannibal.voiceDrop && window.hannibal.voiceDrop(entry); } catch (_) {}
   }
@@ -2708,6 +2738,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     if (r && (r.ok || r.stopped)) return r;
     // The speakers changed under the helper: it rebuilt itself, try it once more.
     const retryable = !!(r && /device changed/i.test(r.error || ''));
+    if (r && r.missing) return r;   // pinned speaker unplugged: the helper is fine, nothing to fall back to
     if (!retryable) {
       console.warn('[voice] voice helper could not play — using the page from now on:', r && r.error);
       vioOff(`it could not play: ${(r && r.error) || 'no answer'}`);

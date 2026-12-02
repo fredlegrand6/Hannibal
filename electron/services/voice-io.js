@@ -5,6 +5,11 @@
 //   vio:status → { ready }          vio:play (mp3 bytes) → resolves when heard
 //   vio:stop                        vio:clip (ms) → WAV bytes of the last ms (16 kHz, echo removed)
 //   'vio:level' events { mic, out } every 50 ms while he speaks; 'vio:ready'
+//   vio:speakers → { helper, pinned, pinnedName, pinnedPresent, macDefault, playingOn, outputs:[…] }
+//   vio:pin (uid, name) → pins Hannibal's speaker ("" = follow the Mac); 'vio:speakers' events
+// A pinned speaker (services/speaker-pin.js) is where he plays, and nowhere
+// else: when it's gone a sentence comes back { missing: true } and the page
+// shows it on screen instead of playing it on another speaker.
 // If the helper can't build or start, ready stays false and the renderer keeps
 // playing through the page as before. HANNIBAL_VOICE_IO=0 turns it off.
 'use strict';
@@ -36,10 +41,13 @@ function build() {
   });
 }
 
-function createVoiceIO({ send = () => {} } = {}) {
+function createVoiceIO({ send = () => {}, pref = null, onResumed = () => {}, spawnFn = spawn, buildFn = build, platform = process.platform } = {}) {
   let child = null, ready = false, seq = 0, wanted = false, failures = 0, restarting = false;
+  let speakers = null;         // the helper's last word on the speakers (ev "outputs")
+  const pinned = () => (pref && pref.get()) || null;
   const waiting = new Map();   // id → resolve
   let heardAt = 0;             // last time the helper reported his voice actually coming out
+  let graceUntil = 0;          // a device change is being ridden out: the start watchdog waits
 
   function onLine(line) {
     let j; try { j = JSON.parse(line); } catch (_) { return; }
@@ -48,15 +56,27 @@ function createVoiceIO({ send = () => {} } = {}) {
     if (j.ev === 'ready') { ready = true; failures = 0; log('ready (echo cancelling works here; it runs only while he talks)'); send('vio:ready', {}); return; }
     if (j.ev === 'done' || j.ev === 'clip') { const w = waiting.get(j.id); if (w) { waiting.delete(j.id); w(j); } return; }
     if (j.ev === 'error') { log('error:', j.error); if (j.id && waiting.has(j.id)) { const w = waiting.get(j.id); waiting.delete(j.id); w(j); } return; }
-    if (j.ev === 'reconfigured') log('audio device changed — the helper drops this sentence and starts fresh on the new speakers');
+    if (j.ev === 'outputs' || j.ev === 'status') {
+      speakers = { ...j }; delete speakers.ev; delete speakers.id;
+      if (j.ev === 'status' && j.id && waiting.has(j.id)) { const w = waiting.get(j.id); waiting.delete(j.id); w(j); }
+      if (j.ev === 'outputs') {
+        if (j.pinned && !j.pinnedPresent) log(`pinned speaker "${j.pinnedName || j.pinned}" is not connected — words go on screen until it is back`);
+        send('vio:speakers', status());
+      }
+      return;
+    }
+    if (j.ev === 'reconfigured') graceUntil = Date.now() + 3000;
+    if (j.ev === 'reconfigured') log(`audio device changed (${j.why || '?'}) at ${Number(j.playedS || 0).toFixed(1)} s — carrying on where it stopped`);
+    if (j.ev === 'resumed') { log(`carried on at ${Number(j.at || 0).toFixed(1)} s on ${j.device}`); try { onResumed(j); } catch (_) {} }
     if (j.ev === 'info') log(j.error || `input ${j.in}, output ${j.out}`);
   }
 
   async function start() {
     wanted = true;
-    if (child || process.platform !== 'darwin' || process.env.HANNIBAL_VOICE_IO === '0') return;
-    try { await build(); } catch (e) { log('could not build — using the old playback:', e.message); return; }
-    child = spawn(BIN, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    if (child || platform !== 'darwin' || process.env.HANNIBAL_VOICE_IO === '0') return;
+    try { await buildFn(); } catch (e) { log('could not build — using the old playback:', e.message); return; }
+    const p = pinned();
+    child = spawnFn(BIN, p ? ['--pin', p.uid, p.name || ''] : [], { stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = '';
     child.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); } });
     child.stderr.on('data', (d) => { const s = String(d).trim(); if (s) log(s.slice(0, 300)); });
@@ -101,7 +121,7 @@ function createVoiceIO({ send = () => {} } = {}) {
       const silent = new Promise((resolve) => {
         watch = setInterval(() => {
           if (heardAt >= sent) { clearInterval(watch); watch = null; return; }
-          if (Date.now() - sent >= START_MS) { clearInterval(watch); watch = null; resolve({ ev: 'error', error: `no sound started within ${START_MS} ms` }); }
+          if (Date.now() - sent >= START_MS && Date.now() >= graceUntil) { clearInterval(watch); watch = null; resolve({ ev: 'error', error: `no sound started within ${START_MS} ms` }); }
         }, 250);
       });
       const j = await Promise.race([request({ cmd: 'play', path: f }, limit), silent]);
@@ -137,14 +157,41 @@ function createVoiceIO({ send = () => {} } = {}) {
 
   function register(ipcMain) {
     ipcMain.handle('vio:status', () => ({ ready }));
-    ipcMain.handle('vio:play', async (_e, bytes, ms) => { const j = await play(bytes, ms); return { ok: !j.error, stopped: !!j.stopped, error: j.error }; });
+    ipcMain.handle('vio:play', async (_e, bytes, ms) => { const j = await play(bytes, ms); return { ok: !j.error, stopped: !!j.stopped, error: j.error, missing: !!j.missing || /pinned speaker missing/.test(j.error || '') }; });
     ipcMain.handle('vio:stop', () => { stop(); return { ok: true }; });
     ipcMain.handle('vio:warm', () => { warm(); return { ok: true }; });
     ipcMain.handle('vio:release', () => { release(); return { ok: true }; });
     ipcMain.handle('vio:clip', async (_e, ms) => clip(ms));
+    ipcMain.handle('vio:speakers', async () => refreshSpeakers());
+    ipcMain.handle('vio:pin', (_e, uid, name) => pin(uid, name));
   }
 
-  return { start, stop, warm, release, play, clip, quit, register, restart, refresh, get ready() { return ready; } };
+  // What the page / the voice.speaker tool needs to know about the speakers.
+  function status() {
+    const p = pinned();
+    const s = speakers || {};
+    return {
+      helper: !!(child && ready),
+      pinned: p ? p.uid : '', pinnedName: p ? p.name : '',
+      pinnedPresent: p ? (s.pinned === p.uid ? !!s.pinnedPresent : !!(s.outputs || []).find((o) => o.uid === p.uid)) : false,
+      macDefault: s.macDefault || '', playingOn: s.playingOn || '', willPlayOn: s.willPlayOn || '',
+      outputs: s.outputs || [],
+    };
+  }
+  async function refreshSpeakers() {
+    if (child && ready) await request({ cmd: 'status' }, 3000);
+    return status();
+  }
+  function pin(uid, name) {
+    const v = pref ? pref.set(uid || '', name || '') : null;
+    cmd({ cmd: 'pin', uid: v ? v.uid : '', name: v ? v.name : '' });
+    log(v ? `speaker pinned: ${v.name || v.uid}` : 'speaker unpinned — following the Mac\'s output');
+    const st = status();
+    send('vio:speakers', st);
+    return { ok: true, ...st };
+  }
+
+  return { start, stop, warm, release, play, clip, quit, register, restart, refresh, status, refreshSpeakers, pin, _onLine: onLine, get ready() { return ready; } };
 }
 
 module.exports = { createVoiceIO, build };

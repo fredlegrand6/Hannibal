@@ -2,6 +2,7 @@
 // Hannibal's voice must never go quiet until a restart: failed voice requests,
 // clips that never end, a stuck audio output, speakers changing, and "stop".
 const assert = require('assert');
+const plain = (r) => { const { startedAt, ...x } = r || {}; return x; };   // startedAt is a clock value
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -72,7 +73,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
   await t('a normal sentence plays with no dropout', async () => {
     const r = rig({ contexts: [fakeCtx()] });
     const res = await r.speaker.speak('Good morning Fred.');
-    assert.deepStrictEqual(res, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(res), { ok: true, path: 'page' });
     assert.strictEqual(r.drops.length, 0);
   });
 
@@ -81,7 +82,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     const r = rig({ contexts: [fakeCtx()], tts: async (text) => { calls++; if (/broken/.test(text)) throw new Error('ElevenLabs 503'); return new Uint8Array([1, 2]); } });
     const items = [{ text: 'this one is broken' }, { text: 'this one works' }];
     const res = await VP.runQueue({ next: () => items.shift(), more: () => false, speak: (it) => r.speaker.speak(it.text) });
-    assert.deepStrictEqual(res, { played: 1, dropped: 1 });
+    assert.deepStrictEqual(res, { played: 1, dropped: 1, gaps: 0 });
     assert.strictEqual(calls, 3, 'broken sentence asked twice, good one once');
     assert.strictEqual(r.drops.length, 1);
     assert.strictEqual(r.drops[0].stage, 'tts');
@@ -102,7 +103,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     const stuck = fakeCtx({ neverEnds: true });
     const r = rig({ contexts: [stuck, fakeCtx()] });
     const res = await r.speaker.speak('Your meeting with HTS is at three.');
-    assert.deepStrictEqual(res, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(res), { ok: true, path: 'page' });
     assert.strictEqual(stuck.state, 'closed', 'the stuck output was thrown away');
     assert.strictEqual(r.drops.length, 1);
     assert.strictEqual(r.drops[0].stage, 'play');
@@ -114,7 +115,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     const r = rig({ contexts: [fakeCtx({ neverEnds: true }), fakeCtx({ neverEnds: true }), fakeCtx()] });
     const items = [{ text: 'stuck' }, { text: 'after the stuck one' }];
     const res = await VP.runQueue({ next: () => items.shift(), more: () => false, speak: (it) => r.speaker.speak(it.text) });
-    assert.deepStrictEqual(res, { played: 1, dropped: 1 });
+    assert.deepStrictEqual(res, { played: 1, dropped: 1, gaps: 0 });
     assert.strictEqual(r.drops.length, 1);
     assert.strictEqual(r.drops[0].recovered, false);
   });
@@ -123,7 +124,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     const asleep = fakeCtx({ state: 'suspended', resumeHangs: true });
     const r = rig({ contexts: [asleep, fakeCtx()] });
     const res = await r.speaker.speak('Welcome back.');
-    assert.deepStrictEqual(res, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(res), { ok: true, path: 'page' });
     assert.strictEqual(asleep.state, 'closed');
     assert.strictEqual(asleep.started, 0, 'nothing was played into the dead output');
     assert.strictEqual(r.drops.length, 0, 'fixed before the sentence, so nothing dropped');
@@ -135,7 +136,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     mute.createBufferSource = () => ({ connect() {}, disconnect() {}, start() {}, stop() {} });
     const r = rig({ contexts: [mute, fakeCtx()] });
     const res = await r.speaker.speak('Can you hear me?');
-    assert.deepStrictEqual(res, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(res), { ok: true, path: 'page' });
     assert.match(r.drops[0].error, /no sound started/);
     assert.strictEqual(r.drops[0].recovered, true);
   });
@@ -164,7 +165,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     dying.state = 'suspended'; dying.frozenAt = 0.02;
     dev.label = 'MacBook Pro Speakers'; dev.fire();
     const res = await p;
-    assert.deepStrictEqual(res, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(res), { ok: true, path: 'page' });
     assert.strictEqual(r.drops[0].device, 'MacBook Pro Speakers');
     assert.strictEqual(r.drops[0].recovered, true);
   });
@@ -216,7 +217,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     assert.strictEqual(res.cancelled, true);
     assert.strictEqual(r.drops.length, 0);
     const next = await r.speaker.speak('the next reply');
-    assert.deepStrictEqual(next, { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(next), { ok: true, path: 'page' });
   });
 
   await t('stop while the output is being rebuilt from a stuck resume(): nothing plays', async () => {
@@ -227,7 +228,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     r.speaker.stop();
     assert.deepStrictEqual(await p, { stopped: true });
     assert.strictEqual(asleep.started + fresh.started, 0);
-    assert.deepStrictEqual(await r.speaker.speak('after'), { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(await r.speaker.speak('after')), { ok: true, path: 'page' });
   });
 
   await t('stop during the voice request: nothing plays, queue emptied, next reply plays', async () => {
@@ -235,7 +236,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     assert.strictEqual(started, 0);
     assert.strictEqual(items.length, 0);
     assert.strictEqual(res.cancelled, true);
-    assert.deepStrictEqual(await r.speaker.speak('next'), { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(await r.speaker.speak('next')), { ok: true, path: 'page' });
   });
 
   await t('stop during decode: nothing plays, queue emptied, next reply plays', async () => {
@@ -243,7 +244,7 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     assert.strictEqual(started, 0);
     assert.strictEqual(items.length, 0);
     assert.strictEqual(res.cancelled, true);
-    assert.deepStrictEqual(await r.speaker.speak('next'), { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(await r.speaker.speak('next')), { ok: true, path: 'page' });
   });
 
   await t('a newer reply taking over does not wipe its own sentences', async () => {
@@ -261,10 +262,10 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     let calls = 0;
     const r1 = rig({ contexts: [fakeCtx()], useVio: () => true,
       playVio: async () => (++calls === 1 ? { ok: false, error: 'audio device changed', retryable: true } : { ok: true }) });
-    assert.deepStrictEqual(await r1.speaker.speak('x'), { ok: true, path: 'helper' });
+    assert.deepStrictEqual(plain(await r1.speaker.speak('x')), { ok: true, path: 'helper' });
     assert.strictEqual(calls, 2);
     const r2 = rig({ contexts: [fakeCtx()], useVio: () => true, playVio: async () => ({ ok: false, error: 'no sound started within 4000 ms' }) });
-    assert.deepStrictEqual(await r2.speaker.speak('y'), { ok: true, path: 'page' });
+    assert.deepStrictEqual(plain(await r2.speaker.speak('y')), { ok: true, path: 'page' });
     assert.strictEqual(r2.drops[0].path, 'helper');
     assert.strictEqual(r2.drops[0].recovered, true);
   });
@@ -275,14 +276,14 @@ function rig({ contexts, tts, decode, prepare, mediaDevices = fakeDevices(), pla
     const res = await VP.runQueue({ next: () => items.shift(), more: () => false, itemCapMs: 60,
       speak: (it) => (it.text === 'hangs' ? new Promise(() => {}) : Promise.resolve({ ok: true })),
       onDrop: (d) => drops.push(d), onAbandon: () => abandoned++ });
-    assert.deepStrictEqual(res, { played: 1, dropped: 1 });
+    assert.deepStrictEqual(res, { played: 1, dropped: 1, gaps: 0 });
     assert.strictEqual(drops[0].stage, 'queue'); assert.strictEqual(abandoned, 1);
   });
 
   await t('queue: never waits forever for the rest of a reply', async () => {
     const drops = [];
     const res = await VP.runQueue({ next: () => undefined, more: () => true, idleCapMs: 50, pollMs: 5, speak: async () => ({ ok: true }), onDrop: (d) => drops.push(d) });
-    assert.deepStrictEqual(res, { played: 0, dropped: 0 });
+    assert.deepStrictEqual(res, { played: 0, dropped: 0, gaps: 0 });
     assert.strictEqual(drops[0].stage, 'queue');
   });
 

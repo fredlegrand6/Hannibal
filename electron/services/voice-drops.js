@@ -13,7 +13,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const STAGES = new Set(['tts', 'decode', 'play', 'queue']);
+// gap = no dropout, but more than ~300 ms of silence between two sentences of one reply.
+const STAGES = new Set(['tts', 'decode', 'play', 'queue', 'gap']);
 const MAX_LINES = 1000;
 
 function defaultFile() {
@@ -36,6 +37,7 @@ function createVoiceDropLog({ file = defaultFile(), now = () => new Date(), log 
     };
     if (d.path) entry.path = clean(d.path, 20);
     if (d.text) entry.text = clean(d.text, 80);
+    if (Number(d.gapMs) > 0) entry.gapMs = Math.round(Number(d.gapMs));
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, JSON.stringify(entry) + '\n');
@@ -75,15 +77,23 @@ function createVoiceDropLog({ file = defaultFile(), now = () => new Date(), log 
 
 function summarize(items, { since, hours } = {}) {
   const span = hours ? `in the last ${hours} hour${hours === 1 ? '' : 's'}` : 'today';
+  const all = items;
+  const gaps = all.filter((e) => e.stage === 'gap');
+  items = all.filter((e) => e.stage !== 'gap');
   const byStage = {};
   for (const e of items) byStage[e.stage] = (byStage[e.stage] || 0) + 1;
   const skipped = items.filter((e) => !e.recovered).length;
-  const summary = items.length
+  let summary = items.length
     ? `${items.length} voice dropout${items.length === 1 ? '' : 's'} ${span} (${Object.entries(byStage).map(([k, v]) => `${v} at ${k}`).join(', ')}); `
       + `${items.length - skipped} fixed themselves, ${skipped} sentence${skipped === 1 ? ' was' : 's were'} skipped.`
     : `No voice dropouts ${span}.`;
+  if (gaps.length) {
+    const longest = Math.max(...gaps.map((g) => Number(g.gapMs) || 0));
+    summary += ` ${gaps.length} silent gap${gaps.length === 1 ? '' : 's'} between sentences (longest ${(longest / 1000).toFixed(1)} s).`;
+  }
   return {
     ok: true, since: since ? since.toISOString() : null, count: items.length, skipped, by_stage: byStage, summary,
+    gaps: gaps.length, gaps_list: gaps.slice(-15),
     dropouts: items.slice(-30),
   };
 }
