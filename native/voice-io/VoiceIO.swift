@@ -222,7 +222,7 @@ final class Session {
   func restartInPlace() -> Bool {
     epoch += 1
     player.stop()
-    chunks.removeAll(); items.removeAll(); scheduledEnd = 0; playedFrames = 0
+    resetTimeline()
     if !pinOutput(engine) { return false }
     engine.disconnectNodeOutput(player)
     playFormat = engine.outputNode.inputFormat(forBus: 0)
@@ -272,7 +272,7 @@ final class Session {
     return pt.sampleTime
   }
   func schedule(_ buf: AVAudioPCMBuffer, id: String, path: String, fromSec: Double = 0) {
-    if !player.isPlaying { chunks.removeAll(); scheduledEnd = 0; items.removeAll(); playedFrames = 0 }
+    if !player.isPlaying && items.isEmpty { resetTimeline() }
     // The player keeps running between sentences, so a sentence that comes after
     // a pause starts "now", not where the last one ended.
     let start = max(scheduledEnd, nowFrames() ?? 0)
@@ -294,6 +294,7 @@ final class Session {
     }
     if !player.isPlaying { player.play() }
   }
+  func resetTimeline() { chunks.removeAll(); scheduledEnd = 0; items.removeAll(); playedFrames = 0 }
   func tick() { if engine.isRunning, let t = nowFrames() { playedFrames = min(t, scheduledEnd) } }
   // What still has to be heard, as (id, path, seconds into the clip). Steps back
   // a little so the word that was cut is heard whole.
@@ -446,7 +447,7 @@ DispatchQueue.global().async {
         }
       case "stop":
         let ids = pending; pending.removeAll()
-        session?.player.stop()
+        session?.player.stop(); session?.resetTimeline()
         lastActive = Date()
         for p in ids { emit(["ev": "done", "id": p, "stopped": true]) }
       case "release":
