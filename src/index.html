@@ -261,6 +261,9 @@
   .who-row.silent { opacity: 0.6; border-left-color: rgba(212,162,76,0.5); }
   .who-row.other .m b { color: var(--gold); }
   .who-row.fred .m b { color: var(--cyan); }
+  .guest-toggle { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; color: var(--cyan); background: transparent;
+    border: 1px solid rgba(0,229,255,0.35); border-radius: 3px; padding: 1px 6px; margin-left: 6px; cursor: pointer; }
+  .guest-toggle.on { color: var(--gold); border-color: rgba(212,162,76,0.6); }
 
   /* ── AGENTS panel (live Claude Code sessions) ── */
   .panel.agents { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -473,6 +476,7 @@
       <div class="panel-h">WHO'S TALKING</div>
       <div class="panel-body">
         <div class="stat-row"><span class="k">My voice</span><span class="v" id="whoStatus">—</span></div>
+        <div class="stat-row"><span class="k">Guest mode</span><span class="v"><span id="guestStatus">—</span> <button class="guest-toggle" id="guestToggle" type="button">turn on</button></span></div>
         <div class="qa-grid">
           <button class="qa gold" data-cmd="learn my voice">Learn my voice</button>
           <button class="qa" data-cmd="forget my voice">Forget my voice</button>
@@ -961,6 +965,27 @@
     }
     pollWho();
     setInterval(pollWho, 5000);
+
+    // Guest mode on/off (src/ears.js): the same switch as "Hannibal, guest mode off".
+    const guestStatusEl = $('#guestStatus'), guestToggleEl = $('#guestToggle');
+    const mins = (s) => (s == null ? '' : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+    function showGuest() {
+      const st = voice && voice.guestMode ? voice.guestMode() : null;
+      if (!st) { guestStatusEl.textContent = '—'; guestToggleEl.style.display = 'none'; return; }
+      guestToggleEl.style.display = '';
+      guestStatusEl.textContent = !st.on ? (st.heldOff ? 'off (you switched it off)' : 'off')
+        : st.manual ? `on (by hand, ends in ${mins(st.manualInS)})`
+        : `on · ${st.why || 'another voice'} · off in ${mins(Math.min(st.offInS ?? Infinity, st.maxInS ?? Infinity))}`;
+      guestToggleEl.textContent = st.on ? 'turn off' : 'turn on';
+      guestToggleEl.classList.toggle('on', !!st.on);
+    }
+    guestToggleEl.addEventListener('click', () => {
+      const st = voice && voice.guestMode ? voice.guestMode() : null;
+      if (voice && voice.setGuestMode) voice.setGuestMode(!(st && st.on));
+      showGuest();
+    });
+    showGuest();
+    setInterval(showGuest, 2000);
 
     // Quick Actions → run command as if spoken
     $$('.qa').forEach((b) => b.addEventListener('click', () => {

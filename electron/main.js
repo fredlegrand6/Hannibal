@@ -296,6 +296,8 @@ const CONFIG = {
   addressee: !/^(0|false|off|no)$/i.test(process.env.HANNIBAL_ADDRESSEE || ''),
   // Guest mode (src/ears.js) switches off after this many minutes of only Fred.
   guestOffMs: Number(process.env.HANNIBAL_GUEST_OFF_MIN || 3) * 60 * 1000,
+  // …and at the latest after this many minutes when it switched on by itself.
+  guestMaxMs: Number(process.env.HANNIBAL_GUEST_MAX_MIN || 30) * 60 * 1000,
   // Someone besides Fred on camera also turns guest mode on. HANNIBAL_GUEST_CAMERA=0 → voices only.
   guestCamera: !/^(0|false|off|no)$/i.test(process.env.HANNIBAL_GUEST_CAMERA || ''),
 };
@@ -513,6 +515,21 @@ ipcMain.handle('voice:learn', (_e, mode) => {
   win.webContents.send('voice:learn-start', m);
   return { ok: true, started: m, note: 'Starts right after this answer: Fred talks normally for about 30 seconds (or says eight sentences back with mode "sentences"). Tell him in one short line; do not explain the steps, you will lead him through it.' };
 });
+// voice.guestMode tool: Hannibal switches guest mode on/off when Fred asks
+// ("guest mode off"). The desk window owns the state (src/ears.js) and reports it here.
+let guestModeState = null;
+ipcMain.on('voice:guest-state', (_e, st) => { guestModeState = st && typeof st === 'object' ? { ...st, at: Date.now() } : null; });
+ipcMain.handle('voice:guest-mode', (_e, on) => {
+  if (!win) return { ok: false, error: 'the desk window is not open' };
+  const v = String(on == null ? 'status' : on).toLowerCase();
+  if (['status', 'state', ''].includes(v)) return guestModeState ? { ok: true, ...guestModeState } : { ok: false, error: 'guest mode state not known yet (desk still starting)' };
+  const want = ['on', 'true', '1', 'yes', 'aan'].includes(v) ? true : ['off', 'false', '0', 'no', 'uit'].includes(v) ? false : null;
+  if (want == null) return { ok: false, error: 'on must be "on", "off" or "status"' };
+  win.webContents.send('voice:guest-set', want);
+  return { ok: true, on: want, note: want
+    ? 'Guest mode on: you only answer your name, the wake word or a reply to your question, for up to 2 hours or until Fred says "guest mode off".'
+    : 'Guest mode off: you answer Fred normally again. It stays off while the same guests are around; it can switch on by itself again later when a new voice is clearly heard.' };
+});
 ipcMain.handle('room:people', () => { try { return faceFollow.people(); } catch (_) { return null; } });
 
 // System metrics, calendar, mail and web live in services/info-handlers.js
@@ -610,6 +627,7 @@ ipcMain.handle('voice:config', () => ({
   nameFollowUpMs: CONFIG.nameFollowUpMs,
   addressee: CONFIG.addressee,
   guestOffMs: CONFIG.guestOffMs,
+  guestMaxMs: CONFIG.guestMaxMs,
   guestCamera: CONFIG.guestCamera,
   // A line without "Hannibal" counts as a reply only this soon after his question.
   replyWindowMs: Number(process.env.HANNIBAL_REPLY_WINDOW_S || 15) * 1000,

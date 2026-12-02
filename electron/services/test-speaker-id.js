@@ -135,7 +135,7 @@ t('after enrolment: Fred → fred, another voice → other, a short "yes" → un
   const guest = await s.tag(wav(9, 2.5));
   assert.strictEqual(guest.tag, 'other', JSON.stringify(guest));
   assert.ok(guest.score >= 0.75);
-  assert.deepStrictEqual(await s.tag(wav(9, 0.6)), { tag: 'unknown', score: 0, why: 'too short' });
+  assert.deepStrictEqual(await s.tag(wav(9, 0.6)), { tag: 'unknown', score: 0, why: 'too short', seconds: 0.6 });
 });
 
 t('no voice model on the Mac → unknown, never an error', async () => {
