@@ -174,6 +174,30 @@ async function startIO({ pref, onResumed } = {}) {
     assert.match(out.device(), /^Realtek/);
   });
 
+  await t('page voice: if the Mac refuses the pinned speaker (setSinkId fails or is missing), the page does not play', async () => {
+    const labels = ['MacBook Pro luidsprekers (Built-in)', 'Realtek USB2.0 Audio (2b12:0001)'];
+    const refusing = () => { const c = ctx(); c.setSinkId = () => Promise.reject(new Error('NotFoundError')); return c; };
+    const out = VP.createAudioOut({ makeContext: refusing, mediaDevices: devices(labels), sinkName: () => 'Realtek USB2.0 Audio', log: () => {} });
+    await out.refreshDevice();
+    assert.strictEqual(out.canReach('Realtek USB2.0 Audio'), true);    // listed, not tried yet
+    await out.ensure();
+    assert.strictEqual(out.sinkState, 'failed');
+    assert.strictEqual(out.canReach('Realtek USB2.0 Audio'), false);
+    const old = () => { const c = ctx(); delete c.setSinkId; return c; };
+    const out2 = VP.createAudioOut({ makeContext: old, mediaDevices: devices(labels), sinkName: () => 'Realtek USB2.0 Audio' });
+    await out2.refreshDevice(); await out2.ensure();
+    assert.strictEqual(out2.canReach('Realtek USB2.0 Audio'), false);
+    // the speaker re-checks after preparing the output: on screen, never played
+    const shown = []; let played = 0;
+    const sp = VP.createSpeaker({ tts: async () => new Uint8Array([1]), decode: async () => ({ duration: 0.02 }),
+      prepare: () => out.ensure(), playPage: () => { played++; return { promise: Promise.resolve({ ok: true }), stop() {} }; },
+      pageAllowed: () => out.canReach('Realtek USB2.0 Audio'), onMissing: (text) => shown.push(text), ttsMs: 150, decodeMs: 100 });
+    out.markDirty('test');   // a fresh output: the sink is tried again, and refused again
+    assert.deepStrictEqual(await sp.speak('Hello.'), { missing: true });
+    assert.strictEqual(played, 0);
+    assert.deepStrictEqual(shown, ['Hello.']);
+  });
+
   function speakerRig({ playVio, pageAllowed }) {
     const shown = [], drops = []; let pagePlays = 0;
     const sp = VP.createSpeaker({

@@ -66,6 +66,9 @@
   // output is pointed at the output device whose label contains that name.
   function createAudioOut({ makeContext, mediaDevices = null, log = () => {}, resumeMs = 1500, timers = realTimers, onDeviceChange = () => {}, sinkName = () => '' } = {}) {
     let ctx = null, dirty = '', deviceLabel = '', builds = 0, outs = [];
+    // Pointing the page at the pinned speaker: 'none' (no pin) | 'pending' | 'ok' | 'failed'.
+    // Only 'ok' lets the page play while a speaker is pinned (Codex review).
+    let sinkState = 'none', sinkWait = null;
 
     const sinkFor = (name) => {
       const n = String(name || '').toLowerCase();
@@ -78,7 +81,16 @@
       builds++; dirty = '';
       const want = sinkName();
       const sink = sinkFor(want);
-      if (sink && ctx.setSinkId) { try { const p = ctx.setSinkId(sink.deviceId); if (p && p.catch) p.catch((e) => log(`could not point the voice at ${want}: ${e.message}`)); } catch (_) {} }
+      sinkWait = null;
+      if (!want) sinkState = 'none';
+      else if (!sink || typeof ctx.setSinkId !== 'function') sinkState = 'failed';
+      else {
+        sinkState = 'pending';
+        const mine = ctx;
+        sinkWait = Promise.resolve().then(() => mine.setSinkId(sink.deviceId)).then(
+          () => { if (ctx === mine) sinkState = 'ok'; },
+          (e) => { if (ctx === mine) sinkState = 'failed'; log(`could not point the voice at ${want}: ${e && e.message}`); });
+      }
       if (why) log(`audio output rebuilt (${why}) → ${sink ? sink.label : (deviceLabel || 'default output')}`);
       const mine = ctx;
       try { mine.onstatechange = () => { if (ctx === mine && mine.state !== 'running') log(`audio output is ${mine.state}`); }; } catch (_) {}
@@ -96,6 +108,7 @@
       if (!ctx) build('');
       else if (ctx.state === 'closed') build('it was closed');
       else if (dirty) build(dirty);
+      if (sinkWait) { try { await withTimeout(sinkWait, resumeMs, 'play', 'choosing the speaker', timers); } catch (_) {} if (sinkState === 'pending') sinkState = 'failed'; }
       if (await resume(ctx)) return ctx;
       build(`it was stuck "${ctx.state}"`);
       await resume(ctx);
@@ -127,7 +140,10 @@
       deviceChanged,
       refreshDevice,
       // Can the page reach the pinned speaker? (no pin = always)
-      canReach: (name) => !name || !!sinkFor(name),
+      // Can the page reach the pinned speaker? (no pin = always). Before the
+      // output is built this is "the speaker is listed"; after, the sink must have been set.
+      canReach: (name) => !name || (!!sinkFor(name) && sinkState !== 'failed'),
+      get sinkState() { return sinkState; },
       device: () => { const s = sinkFor(sinkName()); return s ? s.label : (deviceLabel || 'default output'); },
       get builds() { return builds; },
     };
@@ -247,6 +263,7 @@
           if (prepare) {
             ctx = await prepare();               // resume / rebuild the output: can take a moment
             if (cut()) return { stopped: true }; // stopped meanwhile: play nothing
+            if (!pageAllowed()) return missing('the page could not switch to the pinned speaker');
           }
           const startedAt = timers.now();
           h = await playPage(audioBuf, ctx);

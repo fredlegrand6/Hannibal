@@ -124,15 +124,18 @@ var preferredUID = ""      // "" = follow the Mac's default output
 var preferredName = ""     // remembered so "your X is not connected" can name it
 func pinnedDevice() -> OutDev? { preferredUID.isEmpty ? nil : outputDevices().first { $0.uid == preferredUID } }
 struct PinnedMissing: Error {}
-// false = a speaker is pinned and it is not there
+// false = a speaker is pinned and he can't play on it (not there, or CoreAudio
+// refused to switch): then nothing plays, rather than the old output (Codex review).
 func pinOutput(_ engine: AVAudioEngine) -> Bool {
   if preferredUID.isEmpty { return true }
   guard let dev = pinnedDevice() else { return false }
+  guard let au = engine.outputNode.audioUnit else { emit(["ev": "info", "error": "could not pin \(dev.name): no output unit"]); return false }
   var id = dev.id
-  if let au = engine.outputNode.audioUnit {
-    let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
-    if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]) }
-  }
+  let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, UInt32(MemoryLayout<AudioObjectID>.size))
+  if st != noErr { emit(["ev": "info", "error": "could not pin \(dev.name) (\(st))"]); return false }
+  var cur = AudioObjectID(0); var size = UInt32(MemoryLayout<AudioObjectID>.size)
+  AudioUnitGetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &cur, &size)
+  if cur != dev.id { emit(["ev": "info", "error": "could not pin \(dev.name): output stayed on device \(cur)"]); return false }
   return true
 }
 func speakerStatus() -> [String: Any] {
@@ -357,7 +360,7 @@ func failPending(_ why: String) {
   let ids = pending; pending.removeAll()
   for p in ids { emit(["ev": "error", "id": p, "error": why]) }
 }
-func missingText() -> String { "pinned speaker missing: \(preferredName.isEmpty ? preferredUID : preferredName)" }
+func missingText() -> String { "pinned speaker missing: \(preferredName.isEmpty ? preferredUID : preferredName)\(pinnedDevice() != nil ? " (it is there, but the Mac would not switch to it)" : "")" }
 // The engine broke under him (device change) or Fred pinned another speaker:
 // build a fresh one and carry on from where the sound stopped.
 func rebuild(_ s: Session, why: String, fresh: Bool = false) {
@@ -374,7 +377,7 @@ func rebuild(_ s: Session, why: String, fresh: Bool = false) {
   var target: Session? = nil
   if !fresh && s.restartInPlace() { target = s }
   else { closeSession(); target = ensureSession() }
-  guard let ns = target else { failPending(preferredUID.isEmpty || pinnedDevice() != nil ? "audio device changed" : missingText()); return }
+  guard let ns = target else { failPending(preferredUID.isEmpty ? "audio device changed" : missingText()); return }
   if left.isEmpty { return }
   for it in left where pending.contains(it.id) {
     do { ns.schedule(try ns.load(it.path, fromSec: it.fromSec), id: it.id, path: it.path, fromSec: it.fromSec) }
@@ -436,7 +439,7 @@ DispatchQueue.global().async {
         guard let path = j["path"] as? String else { return }
         lastActive = Date(); warmUntil = .distantPast
         guard let s = ensureSession() else {
-          let missing = !preferredUID.isEmpty && pinnedDevice() == nil
+          let missing = !preferredUID.isEmpty   // pinned: gone, or the Mac would not switch to it
           emit(["ev": "done", "id": id, "error": missing ? missingText() : "no engine", "missing": missing]); return
         }
         do {
