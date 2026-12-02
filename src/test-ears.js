@@ -23,7 +23,8 @@ const cases = [
   ['fred',  'name',        false, true],  ['fred',  'name',        true, true],
   ['fred',  'wake',        false, true],  ['fred',  'wake',        true, true],
   ['fred',  'reply',       false, true],  ['fred',  'reply',       true, true],
-  ['fred',  'conversation', false, false], ['fred',  'conversation', true, false],
+  ['fred',  'conversation', false, true],  ['fred',  'conversation', true, false],   // alone: no name needed (2 Dec)
+  ['short', 'conversation', false, false], ['none',  'conversation', false, false],
   ['fred',  'nothing',     false, false], ['fred',  'nothing',     true, false],
   ['other', 'name',        false, true],  ['other', 'name',        true, true],
   ['other', 'wake',        true, false],

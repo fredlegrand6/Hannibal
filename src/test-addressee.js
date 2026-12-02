@@ -104,10 +104,27 @@ t('Fred asks something in Spanish → Hannibal still replies in English', () => 
   assert.ok(/Reply in English \(Fred's default\), even though this line was in Spanish/.test(A.whoNote(d)), A.whoNote(d));
 });
 
-t('Fred follow-up in a running conversation, no name, no question from him → quiet (Fred, 2 Dec)', () => {
+// Fred, 2 Dec 06:58: "now I have to say hey Hannibal every time". Alone with
+// him and a conversation going, his follow-ups need no name; with guests not.
+t('Fred alone, conversation going, no name → answered', () => {
   const d = A.decide({ ...base, text: 'and what about Thursday?', speaker: FRED, inConversation: true, lang: 'en' });
-  assert.strictEqual(d.action, 'silent');
-  assert.ok(/no name, not a reply/.test(d.reason), d.reason);
+  assert.strictEqual(d.action, 'answer', JSON.stringify(d));
+  assert.strictEqual(d.reason, 'conversation going, Fred alone');
+  const u = A.decide({ ...base, text: 'and what about Thursday then', speaker: { tag: 'unknown', score: 0, why: 'short, not sure' }, inConversation: true, lang: 'en' });
+  assert.strictEqual(u.action, 'silent', 'a not-sure voice still needs the name (or a reply to his question)');
+});
+
+t('…but not in guest mode, with someone on camera, outside a conversation, or for TV bits', () => {
+  const q = (o) => A.decide({ ...base, text: 'and what about Thursday?', speaker: FRED, inConversation: true, lang: 'en', ...o }).action;
+  assert.strictEqual(q({ guestMode: true }), 'silent', 'guest mode');
+  assert.strictEqual(q({ othersInFrame: 1 }), 'silent', 'someone on camera');
+  assert.strictEqual(q({ inConversation: false }), 'silent', 'no conversation going: name needed');
+  assert.strictEqual(q({ text: 'Robert, what about Thursday?' }), 'silent', 'said to someone else');
+  assert.strictEqual(q({ text: 'en wat doen we donderdag dan', lang: 'nl' }), 'silent', 'switched to Dutch (talking to someone else)');
+  assert.strictEqual(q({ speaker: OTHER }), 'silent', 'another voice');
+  assert.strictEqual(q({ speaker: { tag: 'unknown', score: 0.6, why: 'in between' } }), 'silent', 'medium voice');
+  assert.strictEqual(q({ text: 'Bye.', speaker: { tag: 'unknown', score: 0, why: 'short, not sure' } }), 'silent', 'a TV "Bye."');
+  assert.strictEqual(q({ text: 'This is Hannibal, my assistant', mentionsName: true }), 'silent', 'about him');
 });
 
 t('Fred answers his question while a guest is on camera (no name) → answered', () => {
