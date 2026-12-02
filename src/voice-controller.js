@@ -903,6 +903,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         : again ? "Let's learn your voice again, from scratch."
         : "Let's learn your voice.";
       await speakLine(`${opening} Talk to me normally for about thirty seconds: your day, your plans, anything, in any of your languages, from where you usually sit, with the TV off. I'll tell you when I have enough. Say cancel to stop.`);
+      setPhase('idle');
       startListening({ conversation: true });
       return;
     }
@@ -941,6 +942,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       if (j && j.enough) { await finishEnrolment(); return; }
       if (s.fails >= 6 && !s.ok) { enrolState = null; fetch(`${cfg.whisperUrl}/speaker/enrol/cancel`, { method: 'POST' }).catch(() => {}); await speakLine("I can't hear you well enough to learn your voice right now. Try again somewhere quieter."); restOrRearm(); return; }
       if (!s.nudged && s.total >= 12) { s.nudged = true; await speakLine('Good, keep going.'); }
+      // Open the mic for the next bit (startListening does nothing while the
+      // phase is still 'thinking'; this works with or without always-listen).
+      setPhase('idle');
       startListening({ conversation: true });
       return;
     }
@@ -970,8 +974,20 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     if (!enrolQueued) return;
     try { if (enrolState || speaking || phase === 'speaking' || phase === 'thinking' || confirmInFlight) return; } catch (_) { return; }   // (still starting up)
     const m = enrolQueued; enrolQueued = null;
-    if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); restOrRearm(); return; }
-    await startEnrolment({ add: m === 'better' && speakerEnrolled, again: m === 'again', mode: m === 'sentences' ? 'sentences' : 'talk' });
+    // Close the open listening turn first (no transcription), like an
+    // autonomous line does, so its recorder isn't left running.
+    autonomousSpeaking = true;
+    try {
+      if (phase === 'listening') {
+        abortListening();
+        for (let i = 0; i < 40 && recorder && recorder.state !== 'inactive'; i++) await new Promise((r) => setTimeout(r, 50));
+      }
+      if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); return; }
+      await startEnrolment({ add: m === 'better' && speakerEnrolled, again: m === 'again', mode: m === 'sentences' ? 'sentences' : 'talk' });
+    } finally {
+      autonomousSpeaking = false;
+      if (!enrolState) restOrRearm();
+    }
   }, 500);
   async function forgetVoice() {
     try { await fetch(`${cfg.whisperUrl}/speaker/forget`, { method: 'POST' }); } catch (_) {}
