@@ -239,7 +239,18 @@ async function transcribe(audio, language, hint, deps = {}) {
   const v = filter.judge(j, { clean: cleanTranscript, prompt: PROMPT });
   for (const d of v.dropped) drop(d);
   const spk = await whoP;
-  return { text: v.text, confidence: v.confidence, ms: Date.now() - t0, language: used, heardAs: foreign || undefined, speaker: spk || undefined, dropped: !v.text && v.dropped.length ? v.dropped[0].reason : undefined };
+  // Never Icelandic (or Cyrillic, CJK…) on screen or in the brain, whatever
+  // language Whisper was told to use: a short clip transcribed "in English"
+  // still came back as "Er að því sér að þau?" (2 Dec). His name keeps it.
+  const script = v.text ? filter.foreignScript(v.text) : null;
+  if (script && !NameGate.mentionsName(v.text)) {
+    drop({ reason: 'language', detail: `${script} writing, not one of Fred's languages`, text: v.text });
+    return { text: '', ms: Date.now() - t0, dropped: 'language', heardAs: script, heardText: v.text, speaker: spk || undefined };
+  }
+  // The language tag: Whisper's guess unless the words clearly say otherwise
+  // (Fred's English was tagged Dutch). Always a code: en / nl / fr / es.
+  const tagged = v.text ? filter.tagLanguage(used === 'auto' ? null : used, v.text) : (filter.tagLanguage(used, '') || null);
+  return { text: v.text, confidence: v.confidence, ms: Date.now() - t0, language: tagged || used, heardAs: foreign || undefined, speaker: spk || undefined, dropped: !v.text && v.dropped.length ? v.dropped[0].reason : undefined };
 }
 
 // /speaker/* routes. deps lets the tests use a fake speaker store and no ffmpeg.

@@ -505,6 +505,14 @@ ipcMain.handle('voice:who', async (_e, n) => {
     return await r.json();
   } catch (e) { return { ok: false, error: `speech server not reachable: ${e.message}` }; }
 });
+// voice.learn tool: Hannibal starts "learn my voice" himself. The desk window
+// leads Fred through it out loud once the current answer is spoken.
+ipcMain.handle('voice:learn', (_e, mode) => {
+  const m = ['new', 'again', 'better', 'sentences'].includes(String(mode)) ? String(mode) : 'new';
+  if (!win) return { ok: false, error: 'the desk window is not open' };
+  win.webContents.send('voice:learn-start', m);
+  return { ok: true, started: m, note: 'Starts right after this answer: Fred talks normally for about 30 seconds (or says eight sentences back with mode "sentences"). Tell him in one short line; do not explain the steps, you will lead him through it.' };
+});
 ipcMain.handle('room:people', () => { try { return faceFollow.people(); } catch (_) { return null; } });
 
 // System metrics, calendar, mail and web live in services/info-handlers.js
@@ -603,6 +611,8 @@ ipcMain.handle('voice:config', () => ({
   addressee: CONFIG.addressee,
   guestOffMs: CONFIG.guestOffMs,
   guestCamera: CONFIG.guestCamera,
+  // A line without "Hannibal" counts as a reply only this soon after his question.
+  replyWindowMs: Number(process.env.HANNIBAL_REPLY_WINDOW_S || 15) * 1000,
   nudgeIdleMs: (Number(process.env.HANNIBAL_NUDGE_IDLE_S) || 25) * 1000,   // quiet gap before a nudge
   bargeIn: process.env.HANNIBAL_BARGE_IN !== '0',   // talk over him to cut him off
   bargeMinBar: Number(process.env.HANNIBAL_BARGE_BAR) || 0,   // mic level that counts as Fred talking (default 0.006)

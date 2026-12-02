@@ -104,30 +104,26 @@ t('Fred asks something in Spanish → Hannibal still replies in English', () => 
   assert.ok(/Reply in English \(Fred's default\), even though this line was in Spanish/.test(A.whoNote(d)), A.whoNote(d));
 });
 
-t('Fred follow-up in a running conversation (no name) → answered', () => {
+t('Fred follow-up in a running conversation, no name, no question from him → quiet (Fred, 2 Dec)', () => {
   const d = A.decide({ ...base, text: 'and what about Thursday?', speaker: FRED, inConversation: true, lang: 'en' });
-  assert.strictEqual(d.action, 'answer');
-  assert.ok(['yes', 'likely'].includes(d.addressed), d.addressed);
+  assert.strictEqual(d.action, 'silent');
+  assert.ok(/no name, not a reply/.test(d.reason), d.reason);
 });
 
-t('Fred asks a question while a guest is on camera (no name) → still answered', () => {
-  const d = A.decide({ ...base, text: 'what time is the dinner tonight?', speaker: FRED, inConversation: true, lang: 'en', othersInFrame: 1 });
+t('Fred answers his question while a guest is on camera (no name) → answered', () => {
+  const d = A.decide({ ...base, text: 'the dinner is at eight tonight', speaker: FRED, inConversation: true, repliesToQuestion: true, lang: 'en', othersInFrame: 1 });
   assert.strictEqual(d.action, 'answer', JSON.stringify(d));
 });
 
-// ── 4. an unknown voice ──
 t('unknown voice outside a conversation, no name → silent', () => {
   const d = A.decide({ ...base, text: 'did anyone see my keys', speaker: UNSURE, lang: 'en' });
   assert.strictEqual(d.action, 'silent');
 });
 
-t('unknown voice in a conversation, someone else on camera, a request → one short neutral line', () => {
+t('unknown voice in a conversation, someone else on camera, a request, no name → quiet (no clarifying line)', () => {
   const d = A.decide({ ...base, text: 'can you turn it down a bit', speaker: UNSURE, inConversation: true, lang: 'en', othersInFrame: 1 });
-  assert.strictEqual(d.addressed, 'unsure');
-  assert.strictEqual(d.action, 'brief');
-  const note = A.whoNote(d);
-  assert.ok(/speaker: unknown/.test(note) && /NOT sure this line was meant for you: answer with one short, neutral line/.test(note), note);
-  assert.ok(/Do not comment on mood/.test(note), note);
+  assert.strictEqual(d.action, 'silent');
+  assert.notStrictEqual(d.action, 'brief');
 });
 
 t('unknown voice, not a request, unsure → nothing at all', () => {
@@ -144,7 +140,7 @@ t('before enrolment, Fred\'s normal flow is unchanged (unknown = Fred)', () => {
   const nb = { enrolled: false, replyLanguage: 'english' };
   const sp = { tag: 'unknown', score: 0, why: 'not enrolled' };
   assert.strictEqual(A.decide({ ...nb, text: 'Hannibal, open Spotify', speaker: sp, mentionsName: true, lang: 'en' }).action, 'answer');
-  assert.strictEqual(A.decide({ ...nb, text: 'and the next one', speaker: sp, inConversation: true, lang: 'en' }).action, 'answer');
+  assert.strictEqual(A.decide({ ...nb, text: 'and the next one', speaker: sp, inConversation: true, repliesToQuestion: true, lang: 'en' }).action, 'answer');
   assert.strictEqual(A.decide({ ...nb, text: 'okay talk later', speaker: sp, lang: 'en' }).action, 'silent');
 });
 
@@ -160,7 +156,7 @@ t('reply language changes only when Fred clearly asks', () => {
 });
 
 t('after Fred asked for Dutch, his Dutch lines are not a "language switch"', () => {
-  const d = A.decide({ enrolled: true, replyLanguage: 'dutch', text: 'en wat staat er morgen in mijn agenda?', speaker: FRED, inConversation: true, lang: 'nl' });
+  const d = A.decide({ enrolled: true, replyLanguage: 'dutch', text: 'en wat staat er morgen in mijn agenda?', speaker: FRED, inConversation: true, repliesToQuestion: true, lang: 'nl' });
   assert.strictEqual(d.action, 'answer');
   assert.strictEqual(d.replyLanguage, 'dutch');
 });

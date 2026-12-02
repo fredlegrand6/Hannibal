@@ -34,6 +34,25 @@ const MIN_ENROL_SECONDS = 1.5;    // an enrolment sentence must be at least this
 const MIN_ENROL_SAMPLES = 5;      // of the eight sentences, at least five good ones
 const MAX_SAMPLES = 40;           // "learn my voice better" keeps adding, up to this
 const OUTLIER_SIM = 0.5;          // an enrolment clip this far from the others is left out
+const CHUNK_SECONDS = 3;          // free talk is cut into 3-second samples
+const TALK_SECONDS = 30;          // "talk to me normally for about 30 seconds"
+
+// A 16 kHz mono 16-bit wav (as toWav16k makes it) → CHUNK_SECONDS pieces of the
+// speech in it (the padding left out), each a wav of its own.
+function chunks(wav) {
+  const data = wav.subarray(44 + Math.round(0.4 * 32000), Math.max(44, wav.length - Math.round(0.3 * 32000)));
+  const size = CHUNK_SECONDS * 32000;
+  const out = [];
+  for (let i = 0; i + size * 0.66 <= data.length; i += size) out.push(wavOf(data.subarray(i, Math.min(data.length, i + size))));
+  return out;
+}
+function wavOf(pcm) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(16000, 24);
+  h.writeUInt32LE(32000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
 const PAD_SECONDS = 0.7;          // stt-server's toWav16k adds 0.4 s before + 0.3 s after
 const MAX_LOG_LINES = 2000;
 
@@ -179,7 +198,7 @@ function createSpeakerId({
       samples: print ? print.samples : 0,
       enrolledAt: print ? print.created : null,
       quality: print ? print.quality : null,
-      enrolling: enrol ? { count: enrol.samples.length - enrol.kept, of: ENROL_SENTENCES.length, adding: enrol.kept > 0 } : null,
+      enrolling: enrol ? { count: enrol.samples.length - enrol.kept, of: ENROL_SENTENCES.length, adding: enrol.kept > 0, seconds: round2(enrol.seconds || 0) } : null,
       sentences: ENROL_SENTENCES,
       thresholds: THRESHOLDS(),
     };
@@ -201,24 +220,34 @@ function createSpeakerId({
   // { add: true } keeps the samples he already has ("learn my voice better").
   function enrolStart({ add = false } = {}) {
     const old = add && print ? (Array.isArray(print.embeddings) && print.embeddings.length ? print.embeddings : [print.centroid]) : [];
-    enrol = { samples: old.slice(-MAX_SAMPLES), kept: Math.min(old.length, MAX_SAMPLES), startedAt: now().toISOString(), sims: [] };
+    enrol = { samples: old.slice(-MAX_SAMPLES), kept: Math.min(old.length, MAX_SAMPLES), startedAt: now().toISOString(), sims: [], seconds: 0 };
     return { ok: true, sentences: ENROL_SENTENCES, adding: enrol.kept > 0, have: enrol.kept };
   }
 
+  // One recorded piece of Fred talking. A long piece (free talk, "talk to me
+  // for 30 seconds") is cut into CHUNK_SECONDS parts, each its own sample.
   async function enrolAdd(wav) {
     if (!enrol) enrolStart();
     const count = () => enrol.samples.length - enrol.kept;
     const secs = speechSeconds(wav);
-    if (secs < MIN_ENROL_SECONDS) return { ok: false, why: 'too short', seconds: round2(secs), count: count() };
-    let emb = null;
-    try { emb = embed ? await embed(wav) : null; } catch (_) { emb = null; }
-    if (!emb) return { ok: false, why: 'voice model not available', count: count() };
-    // How well this sentence matches what he has so far (logged, for tuning).
-    const sim = enrol.samples.length ? round2(cosine(emb, mean(enrol.samples))) : null;
-    enrol.samples.push(emb);
-    enrol.sims.push(sim);
-    log(`enrol sentence ${count()}: ${round2(secs)} s${sim != null ? `, match with the others ${sim}` : ''}`);
-    return { ok: true, seconds: round2(secs), sim, count: count(), of: ENROL_SENTENCES.length };
+    const total = () => round2(enrol.seconds || 0);
+    if (secs < MIN_ENROL_SECONDS) return { ok: false, why: 'too short', seconds: round2(secs), count: count(), total: total() };
+    const parts = secs >= CHUNK_SECONDS * 1.5 ? chunks(wav) : [wav];
+    let added = 0; let lastSim = null;
+    for (const part of parts) {
+      let emb = null;
+      try { emb = embed ? await embed(part) : null; } catch (_) { emb = null; }
+      if (!emb) continue;
+      // How well this piece matches what he has so far (logged, for tuning).
+      const sim = enrol.samples.length ? round2(cosine(emb, mean(enrol.samples))) : null;
+      enrol.samples.push(emb);
+      enrol.sims.push(sim);
+      lastSim = sim; added++;
+      log(`enrol sample ${count()}: ${parts.length > 1 ? `part of ${round2(secs)} s` : `${round2(secs)} s`}${sim != null ? `, match with the others ${sim}` : ''}`);
+    }
+    if (!added) return { ok: false, why: 'voice model not available', count: count(), total: total() };
+    enrol.seconds = (enrol.seconds || 0) + secs;
+    return { ok: true, seconds: round2(secs), sim: lastSim, added, count: count(), of: ENROL_SENTENCES.length, total: total(), enough: (enrol.seconds || 0) >= TALK_SECONDS && count() >= MIN_ENROL_SAMPLES };
   }
 
   function enrolFinish() {
@@ -315,4 +344,4 @@ function createSpeakerId({
   return { status, tag, enrolStart, enrolAdd, enrolFinish, enrolCancel, forget, record, recent, printFile, logFile };
 }
 
-module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, THRESHOLDS, ENROL_SENTENCES, MIN_TAG_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };
+module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, chunks, THRESHOLDS, TALK_SECONDS, CHUNK_SECONDS, ENROL_SENTENCES, MIN_TAG_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };

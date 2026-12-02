@@ -23,7 +23,7 @@ const cases = [
   ['fred',  'name',        false, true],  ['fred',  'name',        true, true],
   ['fred',  'wake',        false, true],  ['fred',  'wake',        true, true],
   ['fred',  'reply',       false, true],  ['fred',  'reply',       true, true],
-  ['fred',  'conversation', false, true], ['fred',  'conversation', true, false],
+  ['fred',  'conversation', false, false], ['fred',  'conversation', true, false],
   ['fred',  'nothing',     false, false], ['fred',  'nothing',     true, false],
   ['other', 'name',        false, true],  ['other', 'name',        true, true],
   ['other', 'wake',        true, false],
@@ -93,13 +93,11 @@ t('"his name said about him" is still not to him in guest mode', () => {
   assert.strictEqual(d.action, 'silent', JSON.stringify(d));
 });
 
-t('outside guest mode: no "brief" clarifying line for a fragment or an unsure line', () => {
-  const frag = A.decide({ ...base, text: 'what is it?', speaker: MID, inConversation: true, othersInFrame: 1, lang: 'en' });
-  assert.strictEqual(frag.action, 'silent', JSON.stringify(frag));
-  const low = A.decide({ ...base, text: 'can you turn it down a bit', speaker: MID, inConversation: true, othersInFrame: 1, lang: 'en', confidence: 'low' });
-  assert.strictEqual(low.action, 'silent', JSON.stringify(low));
-  const ok = A.decide({ ...base, text: 'can you turn it down a bit', speaker: MID, inConversation: true, othersInFrame: 1, lang: 'en', confidence: 'high' });
-  assert.strictEqual(ok.action, 'brief', 'a clear request still gets one short line');
+t('never a "brief" clarifying line any more', () => {
+  for (const conf of ['low', 'medium', 'high']) {
+    const d = A.decide({ ...base, text: 'can you turn it down a bit', speaker: MID, inConversation: true, othersInFrame: 1, lang: 'en', confidence: conf });
+    assert.strictEqual(d.action, 'silent', JSON.stringify(d));
+  }
 });
 
 // ── guest mode on / off ──
@@ -133,6 +131,18 @@ t('guest mode by hand: "Hannibal, demo mode" stays on with only Fred; "guest mod
   g.setManual(true, 0); g.observe({ speaker: 'other', now: 1000 });
   g.setManual(false, 2000);
   assert.strictEqual(g.isOn(2000), false);
+});
+
+t('"guest mode off" holds while the guests are still on camera; a new guest after a quiet spell turns it on again', () => {
+  const g = E.createGuestMode();
+  g.observe({ speaker: 'fred', othersInFrame: 1, now: 0 });
+  assert.strictEqual(g.isOn(0), true);
+  g.setManual(false, 1000);
+  for (let s = 2000; s < 10 * 60000; s += 5000) { g.observe({ speaker: 'other', othersInFrame: 1, now: s }); assert.strictEqual(g.isOn(s), false, `still off at ${s}`); }
+  // Guests gone: 3 min of only Fred, then someone new arrives.
+  const quiet = 10 * 60000 + 3 * 60000 + 1;
+  g.observe({ speaker: 'fred', othersInFrame: 0, now: quiet });
+  assert.strictEqual(g.observe({ speaker: 'other', now: quiet + 1000 }), 'on');
 });
 
 t('guest commands', () => {
@@ -186,10 +196,51 @@ t('"Hannibal stop" is never dropped as a fragment', () => {
   assert.strictEqual(A.decide({ ...guest, text: s, mentionsName: true, speaker: MID, lang: 'en' }).action, 'answer');
 });
 
+// ── 2 Dec: the lines that got through on 1 Dec ──
+const B = require('./barge-in');
+t('1 Dec false wakes: "Er að því sér að þau?", "Bye.", "Go, you, you, Pauline." are not for him', () => {
+  for (const text of ['Er að því sér að þau?', 'Bye.', 'Go, you, you, Pauline.']) {
+    assert.strictEqual(NameGate.mentionsName(text), false, `no "Hannibal" in ${text}`);
+    // heard over his voice: no wake any more, only "Hannibal" or a reply to his question counts
+    const d = A.decide({ ...base, text, speaker: NONE, inConversation: true, lang: 'en' });
+    assert.strictEqual(d.action, 'silent', `${text} → ${JSON.stringify(d)}`);
+  }
+  // Over his voice, the TV can't cut him off any more:
+  assert.strictEqual(B.decide('Er að því sér að þau?', ['Sure, going back to sleep now.'], { mentionsName: NameGate.mentionsName, confidence: 'medium' }).barge, false);
+  assert.strictEqual(B.decide('Go, you, you, Pauline.', ['Sure, going back to sleep now.'], { mentionsName: NameGate.mentionsName, confidence: 'low' }).barge, false);
+  // …but Fred still can: his name, a stop word, or a clear sentence of his own.
+  assert.strictEqual(B.decide('Hannibal stop', ['Sure, going back to sleep now.'], { mentionsName: NameGate.mentionsName, confidence: 'low' }).barge, true);
+  assert.strictEqual(B.decide('wait wait', ['Sure, going back to sleep now.'], { mentionsName: NameGate.mentionsName, confidence: 'low' }).barge, true);
+  assert.strictEqual(B.decide('no I meant the meeting on Thursday', ['Sure, going back to sleep now.'], { mentionsName: NameGate.mentionsName, confidence: 'high' }).barge, true);
+});
+
+t('a reply without his name counts only when his last line was a question (the controller keeps it to 15 s)', () => {
+  const yes = A.decide({ ...base, text: 'Let\'s do it.', speaker: NONE, inConversation: true, repliesToQuestion: true, lang: 'en' });
+  assert.strictEqual(yes.action, 'answer'); assert.strictEqual(yes.reason, 'reply to his question');
+  const no = A.decide({ ...base, text: 'Let\'s ask Claude.', speaker: NONE, inConversation: true, lang: 'en' });
+  assert.strictEqual(no.action, 'silent');
+  const toRobert = A.decide({ ...base, text: 'Robert, can you get the door', speaker: FRED, repliesToQuestion: true, lang: 'en' });
+  assert.strictEqual(toRobert.action, 'silent', 'said to someone else is not a reply to him');
+});
+
+t('the mic opened by hand (not always-listen) is for him', () => {
+  const d = A.decide({ ...base, text: 'what time is it', speaker: NONE, micOpened: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.reason, 'mic opened for him');
+  assert.strictEqual(A.decide({ ...base, text: 'what time is it', speaker: OTHER, micOpened: true, lang: 'en' }).action, 'silent', 'still not a clearly other voice');
+});
+
+t('English with a Dutch-sounding tag from Whisper is not a "language switch" any more (server tags it en)', () => {
+  const { tagLanguage } = require('../electron/services/stt-filter');
+  assert.strictEqual(tagLanguage('dutch', 'I was wondering, how is your ears doing now, now that we updated them?'), 'en');
+  assert.strictEqual(tagLanguage('dutch', 'Hey Hannibal, go back to sleep.'), 'en');
+  assert.strictEqual(tagLanguage('english', 'Ja, dat is heel goed, doe maar'), 'nl');
+  assert.strictEqual(tagLanguage('french', 'Bonjour'), 'fr', 'too few words: keep Whisper\'s guess');
+});
+
 t('the log line shows guest mode and every decision has a reason', () => {
   const d = A.decide({ ...guest, text: 'nice weather today', speaker: FRED, lang: 'en' });
   assert.ok(/\{guest mode\}$/.test(A.tagLine(d)), A.tagLine(d));
-  assert.strictEqual(d.reason, 'guest mode: no name');
+  assert.strictEqual(d.reason, 'guest mode: no name, not a reply to his question');
 });
 
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);

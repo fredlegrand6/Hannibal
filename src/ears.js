@@ -72,13 +72,19 @@
     let manualOnAt = null;      // "demo mode" by hand
     let why = '';
 
+    let manualOffAt = null;     // "guest mode off" by hand: holds while the guests stay
+    const offHeld = (now) => manualOffAt != null && now - manualOffAt < manualMaxMs;
     function isOn(now = Date.now()) {
       if (manualOnAt != null && now - manualOnAt < manualMaxMs) return true;
+      if (offHeld(now)) return false;
       return lastOtherAt != null && now - lastOtherAt < offAfterMs;
     }
     // → 'on' when this line switched it on, 'off' when it just ran out, else null
     function observe({ speaker, othersInFrame, now = Date.now() } = {}) {
       const was = lastOn;
+      // A "guest mode off" holds while the same guests are around; once the room
+      // has been only Fred for offAfterMs, the next guest switches it on again.
+      if (manualOffAt != null && (!offHeld(now) || lastOtherAt == null || now - lastOtherAt >= offAfterMs)) manualOffAt = null;
       if (speaker === 'other') { lastOtherAt = now; why = 'another voice'; }
       else if (Number(othersInFrame) > 0) { lastOtherAt = now; why = 'someone else on camera'; }
       const is = isOn(now);
@@ -89,8 +95,8 @@
     }
     let lastOn = false;         // what observe() saw last time (for the 'off' event)
     function setManual(on, now = Date.now()) {
-      if (on) { manualOnAt = now; why = 'demo mode (asked)'; }
-      else { manualOnAt = null; lastOtherAt = null; why = ''; }
+      if (on) { manualOnAt = now; manualOffAt = null; why = 'demo mode (asked)'; }
+      else { manualOnAt = null; manualOffAt = now; lastOtherAt = now; why = ''; }
       lastOn = isOn(now);
     }
     function state(now = Date.now()) {
