@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('hannibal', {
   // voice pipeline
   onWake: (cb) => ipcRenderer.on('voice:wake', () => cb()),
   onVoiceLearn: (cb) => ipcRenderer.on('voice:learn-start', (_e, mode) => cb(mode)),
+  onGuestModeSet: (cb) => ipcRenderer.on('voice:guest-set', (_e, on) => cb(on)),
+  reportGuestMode: (st) => ipcRenderer.send('voice:guest-state', st),
   // streaming silero VAD — real speech/not-speech (knows voice from music)
   onVad: (cb) => ipcRenderer.on('voice:vad', (_e, ev) => cb(ev)),     // { type:'ready'|'start'|'end'|'error' }
   vadControl: (cmd) => ipcRenderer.send('voice:vad-control', cmd),    // 'PAUSE'|'RESUME'|'THRESH x'|'SILENCE ms'

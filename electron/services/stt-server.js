@@ -107,9 +107,27 @@ const YESNO = /^(?:[\s,.!?]*(?:yes|yeah|yep|no|nope|ja|jawel|jazeker|nee|neen|ou
 
 // A line heard as another language: keep it or drop it?
 //   → { keep, reason }   (reason goes to the drop log and to voice.who)
-function languageLock({ detected, redoText, firstText = '', mode = process.env.HANNIBAL_STT_FOREIGN }) {
+// A word that is nearly "Hannibal" ("Hannabo", "Hanniba", "Annabel"): on a
+// line Whisper took for another language, that is Fred calling him (2 Dec:
+// "Hey Hannabo." heard as Icelandic and dropped). Only used to rescue such lines.
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const isNearName = (w) => { w = w.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); return w.length >= 5 && w.length <= 10 && /^h?an/.test(w) && w.includes('b') && lev(w, 'hannibal') <= 3; };
+function nearName(text) {
+  return (String(text || '').match(/[\p{L}]+/gu) || []).some(isNearName);
+}
+// "Hey Hannabo." → "Hey Hannibal." (only on a line rescued by nearName)
+const fixNearName = (text) => String(text || '').replace(/[\p{L}]+/gu, (w) => (isNearName(w) && !NameGate.mentionsName(w) ? 'Hannibal' : w));
+function languageLock({ detected, redoText, firstText = '', speaker = null, mode = process.env.HANNIBAL_STT_FOREIGN }) {
   if (String(mode || '').toLowerCase() === 'redo') return { keep: true, reason: 'old behaviour (HANNIBAL_STT_FOREIGN=redo)' };
   if (NameGate.mentionsName(`${firstText} ${redoText || ''}`)) return { keep: true, reason: `heard as ${detected}, but it has his name` };
+  if (nearName(firstText) || nearName(redoText)) return { keep: true, reason: `heard as ${detected}, but it has nearly his name` };
+  // Fred's own voice (sure) is never TV or game audio: keep the redo in his language.
+  if (speaker && speaker.tag === 'fred' && String(redoText || '').trim()) return { keep: true, reason: `heard as ${detected}, but it is Fred's voice` };
   // A bare "ja" / "oui" / "sí" is often guessed as German or Afrikaans: still an answer.
   if (YESNO.test(String(redoText || '').trim())) return { keep: true, reason: `heard as ${detected}, but it is a yes/no` };
   return { keep: false, reason: `heard as ${detected || 'another language'}, not one of Fred's languages` };
@@ -213,7 +231,7 @@ async function transcribe(audio, language, hint, deps = {}) {
   const who = deps.speaker !== undefined ? deps.speaker : (deps.inference ? null : getSpeaker());
   const whoP = who ? who.tag(wav).catch(() => ({ tag: 'unknown', score: 0, why: 'error' })) : Promise.resolve(null);
   if (!deps.inference && !(await waitEngine())) throw new Error('speech engine not ready');
-  let j; let used = language; let foreign = null;
+  let j; let used = language; let foreign = null; let fixName = false;
   if (language !== 'auto') {
     j = await infer(wav, language, true);
   } else {
@@ -225,7 +243,7 @@ async function transcribe(audio, language, hint, deps = {}) {
       const heardAs = String(detected || '').toLowerCase();
       const first = filter.judge(j, { clean: cleanTranscript, prompt: PROMPT }).text;
       j = await infer(wav, redo, true);
-      const lock = languageLock({ detected: heardAs, firstText: first, redoText: filter.judge(j, { clean: cleanTranscript, prompt: PROMPT }).text, mode: foreignMode });
+      const lock = languageLock({ detected: heardAs, firstText: first, redoText: filter.judge(j, { clean: cleanTranscript, prompt: PROMPT }).text, speaker: await whoP, mode: foreignMode });
       log(`heard as "${detected}", not one of Fred's languages: ${lock.keep ? `kept (${lock.reason}), redone in ${redo}` : 'dropped'}`);
       if (!lock.keep) {
         const spk = await whoP;
@@ -233,10 +251,12 @@ async function transcribe(audio, language, hint, deps = {}) {
         return { text: '', ms: Date.now() - t0, dropped: 'language', heardAs, heardText: first, speaker: spk || undefined };
       }
       foreign = heardAs;
+      if (/nearly his name/.test(lock.reason)) fixName = true;
     }
     used = redo || detected || 'auto';
   }
   const v = filter.judge(j, { clean: cleanTranscript, prompt: PROMPT });
+  if (fixName && v.text) v.text = fixNearName(v.text);
   for (const d of v.dropped) drop(d);
   const spk = await whoP;
   // Never Icelandic (or Cyrillic, CJK…) on screen or in the brain, whatever
@@ -333,4 +353,4 @@ if (require.main === module) {
   process.stdout.on('error', () => {}); process.stderr.on('error', () => {});
 }
 
-module.exports = { pickModel, cleanTranscript, pickLanguage, languageLock, transcribe, speakerRoute, PROMPT };
+module.exports = { pickModel, cleanTranscript, pickLanguage, languageLock, nearName, fixNearName, transcribe, speakerRoute, PROMPT };

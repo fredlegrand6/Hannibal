@@ -249,7 +249,26 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // someone else is on camera, off after a few minutes of only Fred; also
   // "Hannibal, demo mode". Then he only answers his name, the wake word, or a
   // reply to the question he just asked.
-  const guestMode = window.Ears ? window.Ears.createGuestMode({ offAfterMs: Number(cfg.guestOffMs) || undefined }) : null;
+  const guestMode = window.Ears ? window.Ears.createGuestMode({ offAfterMs: Number(cfg.guestOffMs) || undefined, autoMaxMs: Number(cfg.guestMaxMs) || undefined }) : null;
+  // Tell main (voice.guestMode tool, status) and the desk toggle what guest mode is doing.
+  function reportGuest(now = Date.now()) {
+    if (!guestMode) return null;
+    const st = guestMode.state(now);
+    try { window.hannibal.reportGuestMode && window.hannibal.reportGuestMode(st); } catch (_) {}
+    return st;
+  }
+  // Fred's own switch: "guest mode off", the voice.guestMode tool, the desk toggle.
+  function setGuestMode(on, by = 'Fred asked') {
+    if (!guestMode) return null;
+    const st = guestMode.setManual(!!on);
+    console.warn(`[who] guest mode ${on ? 'on' : 'off'} (${by})`);
+    reportGuest();
+    return st;
+  }
+  if (guestMode) {
+    setInterval(() => reportGuest(), 5000);   // catches the time-outs too
+    if (window.hannibal.onGuestModeSet) window.hannibal.onGuestModeSet((on) => setGuestMode(on, 'voice.guestMode tool'));
+  }
   function updateLanguage(text) {
     const detected = detectLanguage(text);
     const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
@@ -836,8 +855,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     if (nextLang !== replyLanguage) { console.log(`[lang] reply language ${replyLanguage} → ${nextLang} (Fred asked)`); replyLanguage = nextLang; }
     // Guest mode: a second voice (or someone else on camera) turns it on.
     if (guestMode) {
-      const ev = guestMode.observe({ speaker: spk && spk.tag, othersInFrame: cfg.guestCamera === false ? 0 : roomOthers, now });
-      if (ev) console.warn(`[who] guest mode ${ev}${ev === 'on' ? ` (${guestMode.state(now).why}): only "Hannibal", the wake word or a reply to my question now` : ' (only Fred for a while)'}`);
+      const ev = guestMode.observe({ speaker: spk && spk.tag, seconds: spk && spk.seconds, text: transcript, othersInFrame: cfg.guestCamera === false ? 0 : roomOthers, now });
+      if (ev) console.warn(`[who] guest mode ${ev}${ev === 'on' ? ` (${guestMode.state(now).why}): only "Hannibal", the wake word or a reply to my question now` : ' (only Fred for a while, or the time limit)'}`);
+      if (ev) reportGuest(now);
     }
     const inGuest = !!(guestMode && guestMode.isOn(now));
     const inConv = !!(lastSpokeAt && now - lastSpokeAt < fu);
@@ -864,7 +884,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         return d;
       }
     }
-    const d = A.decide({
+    let d = A.decide({
       text: transcript,
       speaker: spk,
       enrolled: speakerEnrolled,
@@ -883,6 +903,14 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // The wake word lets ONE line through, not a whole conversation: the first
     // answered line uses it up, also when that line had his name in it.
     // (A name-only "Hannibal?" sets a fresh wake window after this, in transcribeAndRespond.)
+    // "Put guest mode off." without his name (2 Dec): guest mode itself must not
+    // swallow the command that ends it. Only a line that is nothing but the
+    // switch (not "Robert, I have guests coming tomorrow"), from Fred's voice
+    // (or not sure), never another voice.
+    if (d.action !== 'answer' && window.Ears && window.Ears.directGuestSwitch(transcript) && !(spk && spk.tag === 'other')
+        && !(window.Addressee.addressesSomeoneElse && window.Addressee.addressesSomeoneElse(transcript))) {
+      d = { ...d, action: 'answer', addressed: 'yes', score: 0.9, asFred: true, reason: 'guest mode switch from Fred' };
+    }
     if (d.action === 'answer' && wokeAt) wokeAt = 0;
     recordWho(transcript, d, spk, confidence);
     console.log('[who]', A.tagLine(d), `(${d.reason})`, JSON.stringify(transcript.slice(0, 80)));
@@ -1301,9 +1329,8 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       }
       // "Hannibal, demo mode" / "guest mode off" (src/ears.js)
       const gc = guestMode && window.Ears ? window.Ears.guestCommand(v) : null;
-      if (gc && (!turnWho || turnWho.asFred)) {
-        guestMode.setManual(gc === 'on');
-        console.warn(`[who] guest mode ${gc} (Fred asked)`);
+      if (gc && (!turnWho || turnWho.asFred) && !(window.Addressee && window.Addressee.addressesSomeoneElse(v))) {
+        setGuestMode(gc === 'on');
         emitModel('system');
         await speakLine(gc === 'on' ? "Guest mode on. I'll only answer when you say my name." : 'Guest mode off.');
         startListening({ conversation: true });
@@ -4289,6 +4316,8 @@ RULES:
     startWatching,                  // Stage 7 — UI toggle / voice command share this path
     stopWatching,
     isWatching: () => watchingActive,
+    guestMode: () => (guestMode ? guestMode.state() : null),   // desk toggle
+    setGuestMode: (on) => setGuestMode(on, 'desk toggle'),
   };
 }
 
