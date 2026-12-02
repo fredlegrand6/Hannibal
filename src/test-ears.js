@@ -101,11 +101,12 @@ t('never a "brief" clarifying line any more', () => {
 });
 
 // ── guest mode on / off ──
-t('guest mode: on with a second voice, off after 3 minutes of only Fred', () => {
+t('guest mode: on with a second voice (two sure lines), off after 3 minutes of only Fred', () => {
   const g = E.createGuestMode();
   const t0 = 1_000_000;
   assert.strictEqual(g.observe({ speaker: 'fred', now: t0 }), null);
   assert.strictEqual(g.isOn(t0), false);
+  assert.strictEqual(g.observe({ speaker: 'other', now: t0 + 500 }), null, 'one stray line is not a guest');
   assert.strictEqual(g.observe({ speaker: 'other', now: t0 + 1000 }), 'on');
   assert.strictEqual(g.state(t0 + 1000).why, 'another voice');
   assert.strictEqual(g.observe({ speaker: 'fred', now: t0 + 120000 }), null, 'still on after 2 min');
@@ -142,12 +143,69 @@ t('"guest mode off" holds while the guests are still on camera; a new guest afte
   // Guests gone: 3 min of only Fred, then someone new arrives.
   const quiet = 10 * 60000 + 3 * 60000 + 1;
   g.observe({ speaker: 'fred', othersInFrame: 0, now: quiet });
+  g.observe({ speaker: 'other', now: quiet + 500 });
   assert.strictEqual(g.observe({ speaker: 'other', now: quiet + 1000 }), 'on');
+});
+
+// 2 Dec 2026: Fred alone, his bare "Hannibal." tagged "other" (sim 0.05-0.11)
+// switched guest mode on, and "put guest mode off" was then ignored.
+t('2 Dec: a short "Hannibal." tagged other does not switch guest mode on', () => {
+  const g = E.createGuestMode();
+  for (let i = 0; i < 6; i++) {
+    assert.strictEqual(g.observe({ speaker: 'other', seconds: 1.1, text: 'Hannibal.', now: i * 20000 }), null);
+    assert.strictEqual(g.observe({ speaker: 'other', seconds: 3.5, text: 'Hannibal.', now: i * 20000 + 5000 }), null, 'one word is not sure');
+    assert.strictEqual(g.observe({ speaker: 'other', seconds: 1.4, text: 'Hey Hannibal, have you', now: i * 20000 + 9000 }), null, 'under 2 s is not sure');
+  }
+  assert.strictEqual(g.isOn(130000), false);
+  // A real guest talking: two longer lines.
+  g.observe({ speaker: 'other', seconds: 2.6, text: 'Do some shopping later on today', now: 200000 });
+  assert.strictEqual(g.observe({ speaker: 'other', seconds: 3.1, text: 'and then we go to the beach', now: 230000 }), 'on');
+});
+
+t('two sure other lines must fall within 2 minutes', () => {
+  const g = E.createGuestMode();
+  g.observe({ speaker: 'other', seconds: 3, words: 5, now: 0 });
+  assert.strictEqual(g.observe({ speaker: 'other', seconds: 3, words: 5, now: 2 * 60000 + 1 }), null);
+  assert.strictEqual(g.observe({ speaker: 'other', seconds: 3, words: 5, now: 2 * 60000 + 30000 }), 'on');
+});
+
+t('on by itself: off after 30 min at the latest, even with another voice now and then', () => {
+  const g = E.createGuestMode();
+  g.observe({ speaker: 'other', now: 0 }); g.observe({ speaker: 'other', now: 1000 });
+  assert.strictEqual(g.isOn(1000), true);
+  for (let s = 60000; s < 30 * 60000; s += 60000) { g.observe({ speaker: 'other', now: s }); assert.strictEqual(g.isOn(s), true, `on at ${s}`); }
+  assert.strictEqual(g.state(29 * 60000).maxInS, 60 + 1);
+  assert.strictEqual(g.isOn(30 * 60000 + 1001), false, 'time limit');
+  assert.strictEqual(g.observe({ speaker: 'fred', now: 30 * 60000 + 2000 }), 'off');
+  // The guest is still talking: it has to be heard again (two lines) to come back on.
+  assert.strictEqual(g.observe({ speaker: 'other', now: 30 * 60000 + 5000 }), null);
+  assert.strictEqual(g.observe({ speaker: 'other', now: 30 * 60000 + 8000 }), 'on');
+});
+
+t('the time limits can be set (HANNIBAL_GUEST_OFF_MIN / HANNIBAL_GUEST_MAX_MIN)', () => {
+  const g = E.createGuestMode({ offAfterMs: 60000, autoMaxMs: 5 * 60000 });
+  g.observe({ speaker: 'other', now: 0 }); g.observe({ speaker: 'other', now: 1000 });
+  assert.strictEqual(g.isOn(60000), true);
+  assert.strictEqual(g.isOn(61001), false, 'off after 1 min without another voice');
+  const s = g.state(30000);
+  assert.strictEqual(s.offInS, 31);
+  assert.strictEqual(s.maxInS, 271);
+});
+
+t('setManual (voice, voice.guestMode tool, desk toggle) returns the new state', () => {
+  const g = E.createGuestMode();
+  g.observe({ speaker: 'other', now: 0 }); g.observe({ speaker: 'other', now: 1000 });
+  const off = g.setManual(false, 2000);
+  assert.strictEqual(off.on, false); assert.strictEqual(off.heldOff, true);
+  const on = g.setManual(true, 3000);
+  assert.strictEqual(on.on, true); assert.strictEqual(on.manual, true); assert.strictEqual(on.manualInS, 2 * 60 * 60 - 0);
 });
 
 t('guest commands', () => {
   for (const s of ['Hannibal, demo mode', 'guest mode on', "I'm giving a demo", 'gastmodus aan', 'I have guests']) assert.strictEqual(E.guestCommand(s), 'on', s);
-  for (const s of ['guest mode off', 'demo mode off', 'the demo is over', 'end guest mode', 'gastmodus uit', 'the guests are gone']) assert.strictEqual(E.guestCommand(s), 'off', s);
+  for (const s of ['guest mode off', 'demo mode off', 'the demo is over', 'end guest mode', 'gastmodus uit', 'the guests are gone',
+    'Put guest mode off.', 'Hey Hannibal, put guest mood off.', 'turn off guest mode', 'switch off guest mode']) assert.strictEqual(E.guestCommand(s), 'off', s);
+  assert.strictEqual(E.guestCommand('guest mood on'), 'on');
   for (const s of ['what is on my calendar', 'demonstrate this to me', 'guest list for Friday']) assert.strictEqual(E.guestCommand(s), null, s);
 });
 

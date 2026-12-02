@@ -209,12 +209,13 @@ function createSpeakerId({
     if (!enabled) return { tag: 'unknown', score: 0, why: 'off' };
     if (!print) return { tag: 'unknown', score: 0, why: 'not enrolled' };
     const secs = speechSeconds(wav);
-    if (secs < MIN_TAG_SECONDS) return { tag: 'unknown', score: 0, why: 'too short' };
+    if (secs < MIN_TAG_SECONDS) return { tag: 'unknown', score: 0, why: 'too short', seconds: round2(secs) };
     let emb = null;
     try { emb = embed ? await embed(wav) : null; } catch (_) { emb = null; }
-    if (!emb) return { tag: 'unknown', score: 0, why: 'voice model not available' };
+    if (!emb) return { tag: 'unknown', score: 0, why: 'voice model not available', seconds: round2(secs) };
     const sim = cosine(emb, print.centroid);
-    return { ...classify(sim), sim: round2(sim) };
+    // seconds: guest mode only believes an "other" tag on enough speech (src/ears.js)
+    return { ...classify(sim), sim: round2(sim), seconds: round2(secs) };
   }
 
   // { add: true } keeps the samples he already has ("learn my voice better").
