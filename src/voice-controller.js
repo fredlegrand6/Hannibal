@@ -879,8 +879,11 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // answered line uses it up, also when that line had his name in it.
     // (A name-only "Hannibal?" sets a fresh wake window after this, in transcribeAndRespond.)
     // "Put guest mode off." without his name (2 Dec): guest mode itself must not
-    // swallow the command that ends it. Fred's voice (or not sure) only, never another voice.
-    if (d.action !== 'answer' && window.Ears && window.Ears.guestCommand(transcript) && !(spk && spk.tag === 'other')) {
+    // swallow the command that ends it. Only a line that is nothing but the
+    // switch (not "Robert, I have guests coming tomorrow"), from Fred's voice
+    // (or not sure), never another voice.
+    if (d.action !== 'answer' && window.Ears && window.Ears.directGuestSwitch(transcript) && !(spk && spk.tag === 'other')
+        && !(window.Addressee.addressesSomeoneElse && window.Addressee.addressesSomeoneElse(transcript))) {
       d = { ...d, action: 'answer', addressed: 'yes', score: 0.9, asFred: true, reason: 'guest mode switch from Fred' };
     }
     if (d.action === 'answer' && wokeAt) wokeAt = 0;
@@ -1301,7 +1304,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       }
       // "Hannibal, demo mode" / "guest mode off" (src/ears.js)
       const gc = guestMode && window.Ears ? window.Ears.guestCommand(v) : null;
-      if (gc && (!turnWho || turnWho.asFred)) {
+      if (gc && (!turnWho || turnWho.asFred) && !(window.Addressee && window.Addressee.addressesSomeoneElse(v))) {
         setGuestMode(gc === 'on');
         emitModel('system');
         await speakLine(gc === 'on' ? "Guest mode on. I'll only answer when you say my name." : 'Guest mode off.');
