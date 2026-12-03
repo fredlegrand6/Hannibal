@@ -139,6 +139,25 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     assert.strictEqual(await run('pause', { action: 'pause' }, { runTool: async () => ({ tool: 'spotify.pause', status: 'error', is_error: true, content: 'no' }) }), null);
     assert.strictEqual(await run('pause', { action: 'pause' }, { fetchImpl: async () => { throw new Error('down'); } }), null);
   });
+  await test('the exact action must match his words: no unmute for "mute", no play or skip for "pause"', async () => {
+    const all = new Set([...names, 'mac__volumeMute', 'mac__volumeUnmute']);
+    let ran = 0;
+    const run = (text, out) => local.tryLocal({ text, toolNames: all, ollamaUrl: 'http://x', fetchImpl: ollama(out), runTool: async (n) => { ran += 1; return { tool: n, status: 'ok' }; } });
+    assert.strictEqual(await run('mute', { action: 'unmute' }), null);
+    assert.strictEqual(await run('pause the music', { action: 'play' }), null);
+    assert.strictEqual(await run('pause the music', { action: 'next' }), null);
+    assert.strictEqual(await run('turn it down', { action: 'volume_up' }), null);
+    assert.strictEqual(await run('go back a song', { action: 'next' }), null);
+    assert.strictEqual(ran, 0, 'no tool ran');
+    assert.ok(await run('mute', { action: 'mute' }));
+    assert.ok(await run('play the next song', { action: 'next' }));
+  });
+  await test('timers in seconds or half minutes go to Claude, never rounded', async () => {
+    const run = (text, out) => local.tryLocal({ text, toolNames: names, ollamaUrl: 'http://x', fetchImpl: ollama(out), runTool: okTool, localStamp: () => 'x' });
+    assert.strictEqual(await run('set a timer for 30 seconds', { action: 'timer', minutes: 0.5 }), null);
+    assert.strictEqual(await run('set a timer for 2 and a half minutes', { action: 'timer', minutes: 2.5 }), null);
+    assert.ok(await run('set a timer for half an hour', { action: 'timer', minutes: 30 }));
+  });
 
   console.log('Token meter');
   await test('counts tokens and dollars per model per day, and says it in a sentence', () => {

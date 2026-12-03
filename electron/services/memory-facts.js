@@ -143,16 +143,22 @@ function createFactStore({ filePath, now = () => new Date().toISOString(), embed
 
   // ── the always-on core: people and preferences (who Fred is) ──
   const isCore = (f) => coreCategories().includes(f.category);
-  function renderCore() {
-    const core = facts.filter(isCore);
-    if (!core.length) return '';
+  // The core facts that fit the budget (newest kept if over it). Core facts
+  // that don't fit are treated like the others: they come with the turn they match.
+  function coreKept() {
     const kept = [];
     let used = 0;
-    for (const f of core.slice().reverse()) {          // newest kept if over budget
+    for (const f of facts.filter(isCore).reverse()) {
       const line = `- [${f.id}] ${f.text}`;
       if (used + line.length > CORE_CHAR_BUDGET) break;
       used += line.length + 1; kept.unshift(f);
     }
+    return kept;
+  }
+  const inPrompt = () => new Set(coreKept().map((f) => f.id));
+  function renderCore() {
+    if (!facts.some(isCore)) return '';
+    const kept = coreKept();
     const lines = [];
     for (const cat of CATEGORIES) {
       const group = kept.filter((f) => f.category === cat);
@@ -172,7 +178,7 @@ function createFactStore({ filePath, now = () => new Date().toISOString(), embed
   let embedFn = embed;
   // Embed the facts in the background once embeddings are there, so the first
   // turn doesn't wait for it.
-  const warm = () => { if (embedFn) setTimeout(() => { ensureVectors(facts.filter((f) => !isCore(f))).catch(() => {}); }, 3000).unref?.(); };
+  const warm = () => { if (embedFn) setTimeout(() => { ensureVectors((() => { const ids = inPrompt(); return facts.filter((f) => !ids.has(f.id)); })()).catch(() => {}); }, 3000).unref?.(); };
   function setEmbed(fn) { embedFn = fn || null; warm(); }
   async function ensureVectors(list) {
     if (!embedFn) return false;
@@ -190,10 +196,11 @@ function createFactStore({ filePath, now = () => new Date().toISOString(), embed
     return true;
   }
   const terms = (s) => [...new Set(words(s).filter((w) => w.length > 2 && !STOP.has(w)))];
-  // Non-core facts that the current conversation is about (closest first).
+  // Facts not already in the always-on core that the conversation is about (closest first).
   async function relevant(text, limit = 6) {
     const q = String(text || '').trim();
-    const pool = facts.filter((f) => !isCore(f));
+    const ids = inPrompt();
+    const pool = facts.filter((f) => !ids.has(f.id));
     if (!q || !pool.length) return [];
     let qv = null;
     if (embedFn) { try { qv = await embedFn(`search_query: ${q.slice(0, 2000)}`); } catch (_) { qv = null; } }

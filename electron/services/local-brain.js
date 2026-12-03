@@ -41,6 +41,28 @@ function domainOf(text) {
   if (/\b(volume|louder|quieter|softer|mute|unmute|sound|turn (it|the music) (up|down)|crank)\b/.test(t)) return 'volume';
   return 'media';
 }
+// The exact action the words ask for (the model's pick must be this one), or
+// null when the words don't say it plainly (then Claude takes the turn).
+function actionOf(text) {
+  const t = String(text || '').toLowerCase();
+  if (/\btimer\b/.test(t)) return 'timer';
+  if (/\bunmute\b/.test(t)) return 'unmute';
+  if (/\bmute\b/.test(t)) return 'mute';
+  if (/\bvolume\b.*\d|\d.*(%|percent)/.test(t)) return 'volume_set';
+  const up = /\b(up|louder|crank)\b/.test(t);
+  const down = /\b(down|quieter|softer)\b/.test(t);
+  if (up !== down && domainOf(t) === 'volume') return up ? 'volume_up' : 'volume_down';
+  if (domainOf(t) === 'volume') return null;
+  const asks = [
+    /\b(pause|stop)\b/.test(t) && 'pause',
+    /\b(skip|next)\b/.test(t) && 'next',
+    /\b(back|previous|last)\b/.test(t) && 'previous',
+  ].filter(Boolean);
+  if (asks.length > 1) return null;
+  if (asks.length === 1) return asks[0];
+  if (/\b(play|resume|unpause)\b/.test(t)) return 'play';
+  return null;
+}
 const NUM = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, ten: 10, fifteen: 15, twenty: 20, thirty: 30 };
 // Minutes for a timer, straight from the words (the model's number must agree).
 function minutesIn(text) {
@@ -51,7 +73,7 @@ function minutesIn(text) {
   let n = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : NUM[m[1]];
   if (m[2]) n += 0.5;
   if (/^h/.test(m[3])) return n * 60;
-  if (/^s/.test(m[3])) return Math.max(1, Math.ceil(n / 60));
+  if (/^s/.test(m[3])) return n / 60;
   return n;
 }
 const pad = (n) => String(n).padStart(2, '0');
@@ -85,6 +107,7 @@ async function tryLocal({ text, runTool, toolNames, ollamaUrl = process.env.OLLA
   const spec = ACTIONS[action];
   if (!spec) return null;                                   // "none" or anything else → Claude
   if (spec.domain !== domainOf(text)) return null;          // it picked something Fred didn't ask for
+  if (action !== actionOf(text)) return null;               // e.g. "unmute" for "mute": no tool runs, Claude takes it
   if (toolNames && !toolNames.has(spec.tool)) return null;  // not available here (e.g. Mac asleep)
 
   let input = {};
@@ -97,12 +120,14 @@ async function tryLocal({ text, runTool, toolNames, ollamaUrl = process.env.OLLA
   }
   if (action === 'timer') {
     const mins = minutesIn(text);
-    if (!mins || Math.ceil(Number(got.out.minutes)) !== Math.ceil(mins)) return null;   // the model must agree with his words
+    // Reminders run on whole minutes: seconds or "2 and a half minutes" go to Claude, never rounded.
+    if (!mins || !Number.isInteger(mins)) return null;
+    if (Number(got.out.minutes) !== mins) return null;     // the model must agree with his words
     if (!localStamp) return null;
     const label = String(got.out.label || '').replace(/[^\p{L}\p{N} '-]/gu, '').trim().slice(0, 40);
-    const at = localStamp(now() + Math.ceil(mins) * 60000 + 30000);   // to the nearest minute
-    input = { message: label ? `Timer: ${label}` : `Your ${Math.ceil(mins)} minute timer`, at };
-    const human = mins >= 60 && mins % 60 === 0 ? `${mins / 60} hour` : `${Math.ceil(mins)} minute`;   // "10 minute timer set."
+    const at = localStamp(now() + mins * 60000 + 30000);   // to the nearest minute
+    input = { message: label ? `Timer: ${label}` : `Your ${mins} minute timer`, at };
+    const human = mins >= 60 && mins % 60 === 0 ? `${mins / 60} hour` : `${mins} minute`;   // "10 minute timer set."
     say = label ? `${human} timer set for ${label}.` : `${human} timer set.`;
   }
 
@@ -118,4 +143,4 @@ function makeLocalStamp(partsIn, tz) {
   return (ms) => { const p = partsIn(ms, tz()); return `${p.y}-${pad(p.mo)}-${pad(p.d)}T${pad(p.h)}:${pad(p.mi)}`; };
 }
 
-module.exports = { tryLocal, domainOf, minutesIn, makeLocalStamp, ACTIONS };
+module.exports = { tryLocal, domainOf, actionOf, minutesIn, makeLocalStamp, ACTIONS };
