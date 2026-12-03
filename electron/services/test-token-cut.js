@@ -99,6 +99,14 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     assert.strictEqual(router.route({ user: 'and the second one', prev: { tier: 'opus', at: now - 60000 }, now }).tier, 'opus');
     assert.strictEqual(router.route({ user: 'thanks', prev: { tier: 'opus', at: now - 3600000, asked: true }, now }).tier, 'haiku', 'an hour later it is new');
   });
+  await test('follow-ups don\'t chain on Opus forever: 10 minutes after the turn that needed it, back to the default', () => {
+    const now = Date.now();
+    const r = router.route({ user: 'and the second one', prev: { tier: 'opus', at: now - 60000, originAt: now - 5 * 60000 }, now });
+    assert.strictEqual(r.tier, 'opus'); assert.ok(r.carried);
+    assert.strictEqual(router.route({ user: 'I still see it here', prev: { tier: 'opus', at: now - 60000, originAt: now - 11 * 60000 }, now }).tier, 'sonnet');
+    assert.strictEqual(router.route({ user: 'yes', prev: { tier: 'opus', at: now - 30000, asked: true, originAt: now - 11 * 60000 }, now }).tier, 'sonnet');
+    assert.ok(!router.route({ user: 'review the proposal', prev: { tier: 'opus', at: now - 60000, originAt: now - 11 * 60000 }, now }).carried, 'heavy words set a new origin');
+  });
   await test('mid-turn: Haiku reaching for a tool → Sonnet; the hands → Opus', () => {
     assert.strictEqual(router.escalate('haiku', [{ name: 'calendar__events' }]), 'sonnet');
     assert.strictEqual(router.escalate('sonnet', [{ name: 'computer__click' }]), 'opus');

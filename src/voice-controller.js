@@ -2848,6 +2848,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       chatTurnActive = true;
       try {
         const r = await window.hannibal.claudeChat(claude, onToken);
+        if (r && r.model) emitModel(r.model);   // the model the router really used (Sonnet, Haiku, Opus or local)
         if (r && r.ok) claudeDone = true;
         else if (r && Array.isArray(r.toolsUsed) && r.toolsUsed.length) {
           // Actions already ran this turn — never re-run the request on Ollama.
@@ -2916,7 +2917,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     // tiered config isn't present (older main.js).
     // Chat brain is Claude when available; `model` is the Ollama fallback.
     const model = routeModel(transcript, cfg);
-    emitModel(cfg.claudeEnabled ? cfg.claudeModel : model);
+    emitModel(cfg.claudeEnabled ? 'claude' : model);   // the real model shows when the router has picked it
     console.log(`[voice] model=${cfg.claudeEnabled ? cfg.claudeModel + ' (fallback ' + model + ')' : model} (${classifyTurn(transcript)}) for: ${transcript.slice(0, 60)}`);
 
     // How sure the ears were (and, if unsure, what exactly was heard) for the brain.
@@ -3043,7 +3044,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       user: prompt || (isCamera ? 'How do I look?' : "What's on my screen?"),
       images,
     };
-    if (cfg.claudeEnabled) emitModel(cfg.claudeModel);
+    if (cfg.claudeEnabled) emitModel('claude');
     await streamChatAndSpeak({
       model: visionModel,
       messages,
@@ -4217,7 +4218,7 @@ RULES:
       if (phase === 'listening') abortListening();   // drop the open resting turn (no STT)
       if (cfg.claudeEnabled && cfg.claudeTools) {
         setPhase('thinking');
-        emitModel(cfg.claudeModel);
+        emitModel('claude');
         const reply = await streamChatAndSpeak({
           model: cfg.ollamaModelFast || cfg.ollamaModel,
           messages: [{ role: 'system', content: ctxPreamble() + SYSTEM_PROMPT }, { role: 'user', content: job.prompt }],
