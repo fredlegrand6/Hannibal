@@ -83,7 +83,7 @@ async function capture(repo, tag) {
   brain.registerClaudeBrain({ handle: () => {} }, { runTool: async (n) => ({ tool: n, status: 'ok', content: '{}' }) });
   // The desk's own persona line, exactly as the renderer sends it.
   const vc = fs.readFileSync(path.join(repo, 'src', 'voice-controller.js'), 'utf8');
-  const sp = vc.slice(vc.indexOf('const SYSTEM_PROMPT ='), vc.indexOf(';', vc.indexOf('const SYSTEM_PROMPT =')) + 1);
+  const sp = (vc.match(/const SYSTEM_PROMPT =[\s\S]*?["'`];\s*\n/) || [''])[0];
   // eslint-disable-next-line no-new-func
   const SYSTEM_PROMPT = new Function(`${sp}; return SYSTEM_PROMPT;`)();
   const r = await brain.chat({
