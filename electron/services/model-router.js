@@ -71,6 +71,8 @@ const HEAVY = new RegExp([
 ].join('|'), 'i');
 
 // Deep or personal: Fred's life, feelings, family, the past. These get the best brain.
+// "How are you feeling?" / "do you feel cheaper?" is small talk about Hannibal, not Fred's feelings.
+const ABOUT_HIM = /\b(how\s+)?((are|do|did|does)\s+)?(you|hannibal)\s+(feel|feeling)\b|^\s*feeling\s*[?.!]*\s*$/gi;
 const DEEP = /\b(feel(ing|s)?|lonely|alone|sad|depress|anxious|scared|afraid|worried|grief|griev|miss (my|her|him|them)|my (wife|son|sons|kids|children|mother|father|mum|mom|dad|life|past)|meaning of|purpose|prison|suicide|died|death|regret|proud of|happiness|happy with my|relationship|trust)\b/i;
 
 // Driving the Mac's hands step by step (multi-step computer control).
@@ -100,7 +102,7 @@ function route({ user = '', context = '', images = 0, prev = null, now = Date.no
   }
   if (HEAVY.test(text)) return { tier: 'opus', reason: 'heavy work (review/brief/plan/brainstorm/advice)' };
   if (COMPUTER.test(text)) return { tier: 'opus', reason: 'computer control' };
-  if (DEEP.test(text)) return { tier: 'opus', reason: 'deep or personal conversation' };
+  if (DEEP.test(text.replace(ABOUT_HIM, ' '))) return { tier: 'opus', reason: 'deep or personal conversation' };
   if (n >= 35) return { tier: 'opus', reason: `long ask (${n} words)` };
 
   let tier = 'sonnet';
