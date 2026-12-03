@@ -475,6 +475,16 @@ async function chatTurn({ system, context, user, images }, onText, opts, me) {
         if (tier === 'haiku' && !streamed) { tier = 'sonnet'; tiersUsed.push(tier); round -= 1; continue; }
         return { ok: false, error: 'Claude declined this request', partial: streamed, toolsUsed };
       }
+      // A cheaper model that came back empty-handed (no words, no tool call):
+      // it wasn't sure, so the same round goes once more to Opus.
+      const said = msg.content.some((b) => (b.type === 'text' && b.text.trim()) || b.type === 'tool_use');
+      if (!said && !me.cut && cfg.router && tier !== 'opus' && !retriedUp && !streamed) {
+        retriedUp = true;
+        console.warn(`[claude] ${m} gave no answer, trying again on Opus`);
+        tier = 'opus'; tiersUsed.push(tier);
+        round -= 1;
+        continue;
+      }
       // Keep the assistant content exactly as returned (thinking + tool_use blocks
       // must be sent back unchanged while the tool loop continues).
       working.push({ role: 'assistant', content: msg.content });
@@ -528,10 +538,7 @@ async function chatTurn({ system, context, user, images }, onText, opts, me) {
       while (history.length && !plainUser(history[0])) history.shift();
     }
     meter.countTurn(lastModel);
-    const at = Date.now();
-    // A carried turn (follow-up / answer) keeps the time of the turn that set the tier, so the chain ends.
-    const originAt = decision.carried && tier === (lastTurn && lastTurn.tier) ? (lastTurn.originAt || lastTurn.at) : at;
-    lastTurn = { tier, at, asked: /\?\s*["')]?\s*$/.test(text), originAt };
+    lastTurn = { tier, at: Date.now(), asked: /\?\s*["')]?\s*$/.test(text) };
     remember(opts, user, text);
     console.log(`[claude] turn → ${tiersUsed.join('→')} (${lastModel}, effort ${effortFor(tier)}): ${decision.reason} | in=${total.input} cache_read=${total.cacheRead} `
       + `cache_write=${total.cacheWrite} out=${total.output} ${fmtUsd(cost)}${toolsUsed.length ? ` tools=${toolsUsed.map((t) => t.tool).join(',')}` : ''}`);

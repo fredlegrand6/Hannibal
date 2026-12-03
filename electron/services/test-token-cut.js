@@ -62,21 +62,28 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
 
 (async () => {
   console.log('Model router');
-  await test('small talk → Haiku, ordinary asks → Sonnet', () => {
-    for (const t of ['hi', 'Thanks!', 'good morning Hannibal', 'ok', 'how are you']) assert.strictEqual(router.route({ user: t }).tier, 'haiku', t);
-    for (const t of ["what's on my calendar tomorrow", 'read my latest mail', 'remind me at 5 to call Jay', 'what time is it in Ibiza'])
+  await test('small talk, jokes, thanks, "stop" and short confirmations → Haiku', () => {
+    for (const t of ['hi', 'Thanks!', 'good morning Hannibal', 'ok', 'how are you', 'how do you feel?', 'Feeling?', 'I mean, how are you feeling?',
+      'tell me a joke', 'another one', 'yes, please do', 'thank you, let me stop you there', 'stop', 'no thanks', 'ok, go ahead', 'yes please',
+      'do you feel cheaper?', 'dank je wel', 'merci', 'Hannibal, that\'s enough']) assert.strictEqual(router.route({ user: t }).tier, 'haiku', t);
+  });
+  await test('normal questions and single tool jobs → Sonnet', () => {
+    for (const t of ["what's on my calendar tomorrow", 'read my latest mail', 'remind me at 5 to call Jay', 'what time is it in Ibiza',
+      'how many tokens did you use today', 'add a note: call the notary', 'yes send it', 'should I take the deal?', 'I miss my wife today',
+      'tell me about the history of Ibiza', 'any ideas for dinner?', 'write a short reply to Mandy saying I am late'])
       assert.strictEqual(router.route({ user: t }).tier, 'sonnet', t);
   });
-  await test('heavy work, computer control, deep talk and long asks → Opus', () => {
-    for (const t of ['review the HTS proposal', 'write a brief for Claude Code about the token fix', "let's brainstorm Date Night features",
-      'click the send button on my screen', 'I miss my wife today', 'what do you think, should I take the deal?',
-      'open chrome and fill in the form', Array(40).fill('word').join(' ')]) assert.strictEqual(router.route({ user: t }).tier, 'opus', t);
+  await test('Opus only for heavy work: computer control, code/PR review, long drafting, brainstorms', () => {
+    for (const t of ['review PR 83', 'can you look over the code in the brain', 'write a brief for Claude Code about the token fix',
+      "let's brainstorm Date Night features", 'draft a proposal for HTS', 'click the send button on my screen',
+      'open chrome and fill in the form', 'put it on the left screen and click save']) assert.strictEqual(router.route({ user: t }).tier, 'opus', t);
   });
-  await test('asking how HANNIBAL feels is small talk, not a deep talk about Fred', () => {
-    for (const t of ['Feeling?', 'I mean, how are you feeling?', 'I want to know, do you feel cheaper?', 'Are you feeling okay, Hannibal?'])
-      assert.notStrictEqual(router.route({ user: t }).tier, 'opus', t);
-    for (const t of ['I feel lonely today', 'do you feel like my son is doing ok, I feel worried about him', 'how do you feel about my past'])
-      assert.strictEqual(router.route({ user: t }).tier, 'opus', t);
+  await test('decided fresh each turn: no Opus for a long line or because the last turn was on Opus', () => {
+    const now = Date.now();
+    assert.strictEqual(router.route({ user: Array(40).fill('word').join(' ') }).tier, 'sonnet', 'long is not heavy');
+    assert.strictEqual(router.route({ user: 'yes', prev: { tier: 'opus', at: now - 30000, asked: true }, now }).tier, 'haiku');
+    assert.strictEqual(router.route({ user: 'and the second one', prev: { tier: 'opus', at: now - 60000 }, now }).tier, 'sonnet');
+    assert.strictEqual(router.route({ user: 'hi', context: 'x'.repeat(50000) }).tier, 'haiku', 'a big context changes nothing');
   });
   await test('"think hard" always means Opus with more effort, in his four languages', () => {
     for (const t of ['think hard about this', 'hi, think really hard', 'denk goed na over de prijs', 'réfléchis bien', 'piensa bien']) {
@@ -91,21 +98,6 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     assert.notStrictEqual(router.route({ user: 'pause the music and mail Jay that I am late' }).tier, 'local');
     assert.notStrictEqual(router.route({ user: 'pause the music', localOn: false }).tier, 'local');
     assert.notStrictEqual(router.route({ user: 'pause the music', toolsOn: false }).tier, 'local');
-  });
-  await test('routes UP with the conversation: answers stay on the tier that asked, follow-ups after Opus stay on Opus', () => {
-    const now = Date.now();
-    assert.strictEqual(router.route({ user: 'yes', prev: { tier: 'opus', at: now - 30000, asked: true }, now }).tier, 'opus');
-    assert.strictEqual(router.route({ user: 'ok', prev: { tier: 'sonnet', at: now - 30000, asked: true }, now }).tier, 'sonnet');
-    assert.strictEqual(router.route({ user: 'and the second one', prev: { tier: 'opus', at: now - 60000 }, now }).tier, 'opus');
-    assert.strictEqual(router.route({ user: 'thanks', prev: { tier: 'opus', at: now - 3600000, asked: true }, now }).tier, 'haiku', 'an hour later it is new');
-  });
-  await test('follow-ups don\'t chain on Opus forever: 10 minutes after the turn that needed it, back to the default', () => {
-    const now = Date.now();
-    const r = router.route({ user: 'and the second one', prev: { tier: 'opus', at: now - 60000, originAt: now - 5 * 60000 }, now });
-    assert.strictEqual(r.tier, 'opus'); assert.ok(r.carried);
-    assert.strictEqual(router.route({ user: 'I still see it here', prev: { tier: 'opus', at: now - 60000, originAt: now - 11 * 60000 }, now }).tier, 'sonnet');
-    assert.strictEqual(router.route({ user: 'yes', prev: { tier: 'opus', at: now - 30000, asked: true, originAt: now - 11 * 60000 }, now }).tier, 'sonnet');
-    assert.ok(!router.route({ user: 'review the proposal', prev: { tier: 'opus', at: now - 60000, originAt: now - 11 * 60000 }, now }).carried, 'heavy words set a new origin');
   });
   await test('mid-turn: Haiku reaching for a tool → Sonnet; the hands → Opus', () => {
     assert.strictEqual(router.escalate('haiku', [{ name: 'calendar__events' }]), 'sonnet');
@@ -221,7 +213,7 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     await brain.chat({ system: 'You are Hannibal.', user: 'hi' }, () => {});
     await brain.chat({ system: 'You are Hannibal.', user: 'what is on my calendar tomorrow' }, () => {});
     await brain.chat({ system: 'You are Hannibal.', user: 'think hard about the Revalis pricing' }, () => {});
-    await brain.chat({ system: 'You are Hannibal.', user: 'review the HTS proposal' }, () => {});
+    await brain.chat({ system: 'You are Hannibal.', user: 'review PR 83' }, () => {});
     assert.deepStrictEqual(reqs.map((r) => r.model), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
     assert.deepStrictEqual(reqs.map((r) => r.output_config.effort), ['low', 'low', 'high', 'low']);
     assert.ok(!reqs[0].fallbacks && !reqs[0].betas, 'Haiku has no server-side fallback');
@@ -293,6 +285,13 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     brain._setClient(fakeClaude([{ throw: new fakeSdk.NotFoundError('model not found', 404) }], reqs));
     const r = await brain.chat({ system: 'S', user: 'what is on my calendar' }, () => {});
     assert.ok(r.ok, JSON.stringify(r)); assert.deepStrictEqual(reqs.map((x) => x.model), ['claude-sonnet-5-5', 'claude-opus-5-5']);
+  });
+  await test('a cheaper model that comes back with nothing (unsure) is asked again on Opus', async () => {
+    brain.resetHistory();
+    const reqs = [];
+    brain._setClient(fakeClaude([{ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '...' }] }], reqs));
+    const r = await brain.chat({ system: 'S', user: 'what is on my calendar' }, () => {});
+    assert.ok(r.ok && r.text === 'Ok.', JSON.stringify(r)); assert.deepStrictEqual(reqs.map((x) => x.model), ['claude-sonnet-5-5', 'claude-opus-5-5']);
   });
   await test('HANNIBAL_ROUTER=0: every turn on CLAUDE_MODEL / CLAUDE_EFFORT, as before', async () => {
     process.env.HANNIBAL_ROUTER = '0';
