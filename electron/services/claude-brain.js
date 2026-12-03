@@ -281,16 +281,19 @@ async function recallForThread(user) {
   const withFacts = !!(fs0 && typeof fs0.relevant === 'function');
   if (!threads && !(journal && journal.recall) && !withFacts) return '';
   const text = threadText(user);
-  const work = (async () => {
-    const [ts, eps, fx] = await Promise.all([
-      threads ? threads.relevant(text).catch(() => []) : [],
-      journal && journal.recall ? journal.recall(text).catch(() => []) : [],
-      withFacts ? fs0.relevant(text).catch(() => []) : [],
-    ]);
+  // Each part gets the same 1.2 s: a slow one (facts embedding for the first
+  // time) never costs the others.
+  const deadline = new Promise((r) => setTimeout(() => r(null), 1200));
+  const part = (p) => Promise.race([Promise.resolve(p).catch(() => []), deadline]).then((x) => x || []);
+  const [ts, eps, fx] = await Promise.all([
+    part(threads ? threads.relevant(text) : []),
+    part(journal && journal.recall ? journal.recall(text) : []),
+    part(withFacts ? fs0.relevant(text) : []),
+  ]);
+  try {
     return [threads && ts.length ? threads.renderRelevant(ts) : '', journal && eps.length ? journal.renderRecall(eps) : '',
       withFacts && fx.length ? fs0.renderRelevant(fx) : ''].filter(Boolean).join('\n');
-  })();
-  return Promise.race([work, new Promise((r) => setTimeout(() => r(''), 1200))]).catch(() => '');
+  } catch (_) { return ''; }
 }
 function isWriteTool(name) {
   try { const t = require('./agent/catalog').getTool(name); return !!t && t.side_effect === require('./agent/catalog').SIDE_EFFECT.WRITE; } catch (_) { return false; }

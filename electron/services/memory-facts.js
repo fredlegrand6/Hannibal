@@ -170,7 +170,10 @@ function createFactStore({ filePath, now = () => new Date().toISOString(), embed
   const vecFile = `${file.replace(/\.json$/, '')}.vectors.json`;
   try { const j = JSON.parse(fs.readFileSync(vecFile, 'utf8')); if (j && typeof j === 'object') vectors = j; } catch (_) { vectors = {}; }
   let embedFn = embed;
-  function setEmbed(fn) { embedFn = fn || null; }
+  // Embed the facts in the background once embeddings are there, so the first
+  // turn doesn't wait for it.
+  const warm = () => { if (embedFn) setTimeout(() => { ensureVectors(facts.filter((f) => !isCore(f))).catch(() => {}); }, 3000).unref?.(); };
+  function setEmbed(fn) { embedFn = fn || null; warm(); }
   async function ensureVectors(list) {
     if (!embedFn) return false;
     let changed = false;
@@ -212,6 +215,7 @@ function createFactStore({ filePath, now = () => new Date().toISOString(), embed
     }
     return hit.slice(0, limit).map((x) => ({ id: x.f.id, category: x.f.category, text: x.f.text }));
   }
+  warm();
   const renderRelevant = (list) => (list && list.length
     ? `Saved facts about this (trust these):\n${list.map((f) => `- [${f.id}] ${f.text}`).join('\n')}` : '');
 
