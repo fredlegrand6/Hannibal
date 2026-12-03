@@ -69,7 +69,7 @@ const info = registerInfo(ipc, { python: CFG.python, searxngUrl: CFG.searxngUrl,
 claudeTools.setPreflight(info.calendarPreflight, 'calendar');
 registerWorld(ipc);   // views can't open here (no screen); the narrated read still works
 
-const facts = createFactStore({ filePath: path.join(CFG.dataDir, 'memory-facts.json') });
+const facts = createFactStore({ filePath: path.join(CFG.dataDir, 'memory-facts.json'), embed: (t) => memory.embed(t) });   // core always on, the rest by meaning
 claudeBrain._setFactStore(facts);
 // The server's facts are the master copy: every change goes down to the Mac.
 let hub = null;
@@ -97,6 +97,12 @@ const threads = createThreadStore({
 });
 registerThreads(ipc, threads);
 claudeBrain.setThreads(threads);
+// Tokens and dollars per model per day (token-meter.js); with the Mac linked,
+// "how much did you cost today?" adds the desk's numbers.
+const { createTokenMeter, registerUsage } = require(path.join(SERVICES, 'token-meter'));
+const meter = createTokenMeter({ filePath: path.join(CFG.dataDir, 'token-usage.json'), where: 'server' });
+claudeBrain.setMeter(meter);
+registerUsage(ipc, meter, { other: (n) => (hub && hub.linked() ? hub.invoke('usage.tokens', { days: n, local: true }, 15000) : Promise.reject(new Error('Mac offline'))) });
 claudeBrain.setJournal(journal, { liveFile: path.join(CFG.dataDir, 'conversation-live.json'), whereName: process.env.HANNIBAL_WHERE || 'phone' });
 
 const reminders = createReminderTools({ filePath: path.join(CFG.dataDir, 'reminders.json') });
@@ -386,6 +392,8 @@ if (process.env.BODY_LINK_TOKEN) {
       onLink: (b) => { refreshTools(); console.log(`[body] Mac tools available: ${b.channels.size} channels, ${claudeTools.toolDefinitions().length} tools in total`); },
       onUnlink: () => refreshTools(),
       methods: {
+        // The desk asks for the server's token counts (usage.tokens on the Mac).
+        'usage.report': ({ days } = {}) => meter.report(days),
         // The Mac's facts on (re)link: anything new is added here, then both use this list.
         // Reconcile the desk's facts after a time apart, against the list both
         // last agreed on (lastSynced): what the desk added since is added here,
@@ -524,6 +532,7 @@ console.log(`[server] Hannibal server up: ${claudeTools.toolDefinitions().length
 function shutdown(sig) {
   console.log(`[server] ${sig}, stopping`);
   for (const t of timers) { clearTimeout(t); clearInterval(t); }
+  try { meter.flush(); } catch (_) {}
   try { telegram.stop(); } catch (_) {}
   try { hub && hub.close(); } catch (_) {}
   try { phoneApp && phoneApp.stop(); } catch (_) {}

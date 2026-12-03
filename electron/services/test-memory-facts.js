@@ -3,6 +3,7 @@
 // Offline, temp files only. Run:  node electron/services/test-memory-facts.js
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
+const sysText = (s) => (Array.isArray(s) ? s.map((b) => b.text).join('\n') : String(s || ''));
 
 const assert = require('assert');
 const os = require('os');
@@ -136,8 +137,9 @@ async function test(name, fn) {
   });
 
   console.log('In Claude\'s prompt');
-  await test('saved facts and the memory guidance are in the system prompt', async () => {
+  await test('core facts and the memory guidance are in the system prompt; other facts come with the turn they match', async () => {
     store.remember('Kim is the Revalis reception voice agent', 'project');
+    store.remember('Gaian (12) is Fred\'s younger son', 'person');
     brain._setFactStore(store);
     process.env.ANTHROPIC_API_KEY = 'test-key';
     let req = null;
@@ -146,8 +148,11 @@ async function test(name, fn) {
     }; } } } });
     brain.registerClaudeBrain({ handle: () => {} }, { runTool: async () => ({ tool: 'x', status: 'ok', content: '' }) });
     await brain.chat({ system: 'You are Hannibal.', user: 'who is Kim?' }, () => {});
-    assert(/Kim is the Revalis reception voice agent/.test(req.system));
-    assert(/memory__remember/.test(req.system));
+    assert(/Gaian \(12\) is Fred's younger son/.test(sysText(req.system)), 'family is always on');
+    assert(!/Kim is the Revalis reception voice agent/.test(sysText(req.system)), 'a project fact is not always on');
+    const note = req.messages[req.messages.length - 1];
+    assert(note.role === 'system' && /Kim is the Revalis reception voice agent/.test(note.content), 'it comes with the turn about Kim');
+    assert(/memory__remember/.test(sysText(req.system)));
   });
 
   console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

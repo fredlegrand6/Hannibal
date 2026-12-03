@@ -165,6 +165,15 @@ const deskThreads = createThreadStore({
 });
 registerThreads(ipcMain, deskThreads);
 claudeBrain.setThreads(deskThreads);
+// Saved facts by meaning (only the core rides in every prompt; the rest come when they match).
+deskFacts.setEmbed((t) => sharedMemory().embed(t));
+// Tokens and dollars per model per day (token-meter.js); "how much did you cost today?"
+// adds the server's numbers when it is reachable.
+const { createTokenMeter, registerUsage } = require('./services/token-meter');
+const deskMeter = createTokenMeter({ filePath: path.join(path.dirname(deskFacts.file), 'token-usage.json'), where: 'desk' });
+claudeBrain.setMeter(deskMeter);
+registerUsage(ipcMain, deskMeter, { other: (n) => (linked() ? bodyLink.request('usage.report', { days: n }) : Promise.reject(new Error('not linked'))) });
+app.on('before-quit', () => { try { deskMeter.flush(); } catch (_) {} });
 claudeBrain.setJournal(deskJournal, { liveFile: path.join(path.dirname(deskFacts.file), 'conversation-live.json'), whereName: 'desk' });
 registerMemoryIpc(ipcMain, { store: (t, m) => sharedMemory().store(t, m), search: (t, l) => sharedMemory().search(t, l) });
 // Claude's memory.query tool uses the same picky search.

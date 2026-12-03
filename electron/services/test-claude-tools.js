@@ -4,6 +4,7 @@
 // client, temp permission store. Run:  node electron/services/test-claude-tools.js
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
+const sysText = (s) => (Array.isArray(s) ? s.map((b) => b.text).join('\n') : String(s || ''));
 
 const assert = require('assert');
 const os = require('os');
@@ -187,7 +188,7 @@ function harness({ answer = true, invokeImpl } = {}) {
     assert.deepStrictEqual(toolRuns, ['mail__inbox']);
     assert.strictEqual(requests.length, 2);
     assert(requests[0].tools && requests[0].tools.length > 80, 'tools sent to Claude');
-    assert(/confirmed with Fred by voice/.test(requests[0].system), 'tool guidance in the system prompt');
+    assert(/confirmed with Fred by voice/.test(sysText(requests[0].system)), 'tool guidance in the system prompt');
     const last = requests[1].messages.slice(-2);
     assert.strictEqual(last[0].role, 'assistant');
     assert.strictEqual(last[1].content[0].type, 'tool_result');
@@ -266,7 +267,7 @@ function harness({ answer = true, invokeImpl } = {}) {
     brain._setClient(fakeClient);
     await brain.chat({ system: 'S', user: 'tomorrow then' }, quiet);
     const replay = requests[requests.length - 1].messages;
-    assert(replay.some((m) => m.role === 'assistant' && /cut me off/.test(m.content)), 'history knows he was cut off');
+    assert(replay.some((m) => m.role === 'assistant' && /cut me off/.test(JSON.stringify(m.content))), 'history knows he was cut off');
   });
 
   console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
