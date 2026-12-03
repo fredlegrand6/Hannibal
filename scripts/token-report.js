@@ -66,9 +66,11 @@ async function capture(repo, tag) {
   const embed = (t) => memory.embed(t);
   const facts = createFactStore({ filePath: path.join(dir, 'memory-facts.json'), embed });
   if (facts.setEmbed) facts.setEmbed(embed);
+  if (facts.relevant) await facts.relevant('warm up');     // as at startup: the facts' vectors are made in the background
   brain._setFactStore(facts);
   const journal = createJournal({ filePath: path.join(dir, 'conversations.json'), embed, summarize: async () => '{}' });
   const threads = createThreadStore({ filePath: path.join(dir, 'threads.json'), embed, log: () => {} });
+  if (threads.relevant) await threads.relevant('warm up');
   brain.setThreads(threads);
   const live = JSON.parse(fs.readFileSync(path.join(dir, 'conversation-live.json'), 'utf8'));
   live.savedAt = Date.now();                      // resume it as if Fred just spoke
