@@ -86,9 +86,11 @@ const LOCAL_MEDIA = /^(?:(?:hannibal|hey hannibal)[, ]+)?(?:(?:can you|could you
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const MIN = 60 * 1000;
+const CARRY_MAX = 10 * MIN;   // how long a heavy/deep turn keeps its follow-ups on its tier
 
-// prev: { tier, at, asked } about the last finished turn (asked = his reply ended with a question).
-// Returns { tier, reason, thinkHard }.
+// prev: { tier, at, asked, originAt } about the last finished turn (asked = his reply ended with a
+// question; originAt = when the turn that set this tier on its own words happened).
+// Returns { tier, reason, thinkHard, carried } (carried = kept on prev's tier, not on its own words).
 function route({ user = '', context = '', images = 0, prev = null, now = Date.now(), toolsOn = true, localOn = true } = {}) {
   const text = String(user || '').trim();
   const n = words(text);
@@ -111,11 +113,15 @@ function route({ user = '', context = '', images = 0, prev = null, now = Date.no
 
   // Route UP with the conversation: an answer to his question stays where the
   // question was asked; a quick follow-up after an Opus turn stays on Opus.
-  if (prev && prev.tier && prev.tier !== 'local') {
+  // These carried turns don't renew themselves: once the turn that really needed
+  // the tier (heavy, deep, "think hard") is more than 10 minutes back, a chain of
+  // short replies drops to the default instead of staying on Opus forever.
+  const origin = prev && (prev.originAt || prev.at);
+  if (prev && prev.tier && prev.tier !== 'local' && origin && now - origin <= CARRY_MAX) {
     if (prev.asked && recent(5 * MIN) && rank(prev.tier) > rank(tier)) {
-      return { tier: higher(prev.tier, 'sonnet'), reason: `answer to his question (${prev.tier})` };
+      return { tier: higher(prev.tier, 'sonnet'), reason: `answer to his question (${prev.tier})`, carried: true };
     }
-    if (prev.tier === 'opus' && recent(3 * MIN) && n < 20) return { tier: 'opus', reason: 'follow-up in an Opus conversation' };
+    if (prev.tier === 'opus' && recent(3 * MIN) && n < 20) return { tier: 'opus', reason: 'follow-up in an Opus conversation', carried: true };
   }
   return { tier, reason };
 }

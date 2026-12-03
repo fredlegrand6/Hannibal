@@ -528,7 +528,10 @@ async function chatTurn({ system, context, user, images }, onText, opts, me) {
       while (history.length && !plainUser(history[0])) history.shift();
     }
     meter.countTurn(lastModel);
-    lastTurn = { tier, at: Date.now(), asked: /\?\s*["')]?\s*$/.test(text) };
+    const at = Date.now();
+    // A carried turn (follow-up / answer) keeps the time of the turn that set the tier, so the chain ends.
+    const originAt = decision.carried && tier === (lastTurn && lastTurn.tier) ? (lastTurn.originAt || lastTurn.at) : at;
+    lastTurn = { tier, at, asked: /\?\s*["')]?\s*$/.test(text), originAt };
     remember(opts, user, text);
     console.log(`[claude] turn → ${tiersUsed.join('→')} (${lastModel}, effort ${effortFor(tier)}): ${decision.reason} | in=${total.input} cache_read=${total.cacheRead} `
       + `cache_write=${total.cacheWrite} out=${total.output} ${fmtUsd(cost)}${toolsUsed.length ? ` tools=${toolsUsed.map((t) => t.tool).join(',')}` : ''}`);
