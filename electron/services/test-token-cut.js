@@ -72,6 +72,12 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
       'click the send button on my screen', 'I miss my wife today', 'what do you think, should I take the deal?',
       'open chrome and fill in the form', Array(40).fill('word').join(' ')]) assert.strictEqual(router.route({ user: t }).tier, 'opus', t);
   });
+  await test('asking how HANNIBAL feels is small talk, not a deep talk about Fred', () => {
+    for (const t of ['Feeling?', 'I mean, how are you feeling?', 'I want to know, do you feel cheaper?', 'Are you feeling okay, Hannibal?'])
+      assert.notStrictEqual(router.route({ user: t }).tier, 'opus', t);
+    for (const t of ['I feel lonely today', 'do you feel like my son is doing ok, I feel worried about him', 'how do you feel about my past'])
+      assert.strictEqual(router.route({ user: t }).tier, 'opus', t);
+  });
   await test('"think hard" always means Opus with more effort, in his four languages', () => {
     for (const t of ['think hard about this', 'hi, think really hard', 'denk goed na over de prijs', 'réfléchis bien', 'piensa bien']) {
       const r = router.route({ user: t });
