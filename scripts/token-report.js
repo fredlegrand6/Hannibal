@@ -106,7 +106,9 @@ async function measure(req) {
   const noHistory = await count(req, req.messages.slice(turnStart));
   const bare = await count(req, [{ role: 'user', content: '.' }]);
   const toolsOnly = req.tools ? await count({ ...req, system: undefined }, [{ role: 'user', content: '.' }]) : 0;
-  return { model: req.model, full, toolsAndSystem: bare, tools: toolsOnly, history: full - noHistory, turn: noHistory - bare,
+  // The part under the 1-hour marker: tools + system[0] (persona + guide).
+  const staticPart = Array.isArray(req.system) && req.system.length > 1 ? await count({ ...req, system: [req.system[0]] }, [{ role: 'user', content: '.' }]) : bare;
+  return { model: req.model, full, toolsAndSystem: bare, staticPart, tools: toolsOnly, history: full - noHistory, turn: noHistory - bare,
     historyMessages: turnStart };
 }
 
@@ -120,7 +122,7 @@ function costs(m, { staticTtl1h }) {
   // Cold (first turn after a pause of more than 5 minutes / an hour, or a new model):
   const coldAll = (m.full * p.write5m + out) / 1e6;
   const coldAfterGap = staticTtl1h
-    ? (m.toolsAndSystem * p.cacheRead + (m.full - m.toolsAndSystem) * p.write5m + out) / 1e6   // static part still in the 1-hour cache
+    ? (m.staticPart * p.cacheRead + (m.full - m.staticPart) * p.write5m + out) / 1e6   // tools + persona still in the 1-hour cache
     : coldAll;
   return { warm, coldAfterGap, coldAll };
 }
@@ -148,4 +150,18 @@ function costs(m, { staticTtl1h }) {
       usd(r.warm), usd(r.coldAfterGap), usd(r.coldAll)].join(' | '));
   }
   if (OUT) fs.writeFileSync(OUT, JSON.stringify({ user: USER, rows }, null, 2));
+  // --live <model>: send the new request twice with max_tokens 0 (nothing is
+  // generated, only the cache is written, then read) to check the cache markers
+  // really work. Costs a fraction of a cent on Haiku.
+  const live = arg('live', null);
+  if (live) {
+    const { stream, ...body } = reqNew;
+    body.model = live; body.max_tokens = 0;
+    if (/haiku/.test(live)) { delete body.betas; delete body.fallbacks; }
+    for (const pass of ['first call', 'second call']) {
+      const r = await api.beta.messages.create(body);
+      const u = r.usage || {};
+      console.log(`live ${live} ${pass}: input=${u.input_tokens} cache_write=${u.cache_creation_input_tokens} (1h: ${(u.cache_creation || {}).ephemeral_1h_input_tokens || 0}) cache_read=${u.cache_read_input_tokens}`);
+    }
+  }
 })().catch((e) => { console.error(e.stack || e.message); process.exit(1); });
