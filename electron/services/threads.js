@@ -299,14 +299,19 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
     const l = latest(t);
     return `- [${t.id}] ${t.title} — ${st}${l ? `; latest (${dayLabel(l.when)}, ${l.source}): ${l.event}` : ''}`;
   }
-  function renderForPrompt() {
-    const open = threads.filter(isActive).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 15);
-    const closed = threads.filter((t) => CLOSED.has(t.status) && now() - t.updatedAt <= CLOSED_IN_PROMPT_DAYS * DAY)
-      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12);
+  // closed=false leaves out the recently-closed list (they come back with a turn
+  // only when relevant() finds them, or through memory.threads); latest=false
+  // gives just title + status, so the list changes only when a status does.
+  function renderForPrompt({ closed: withClosed = true, latest: withLatest = true, limit = 15 } = {}) {
+    const open = threads.filter(isActive).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+    const closed = withClosed ? threads.filter((t) => CLOSED.has(t.status) && now() - t.updatedAt <= CLOSED_IN_PROMPT_DAYS * DAY)
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12) : [];
     if (!open.length && !closed.length) return '';
+    const line = withLatest ? lineFor : (t) => `- [${t.id}] ${t.title} — ${t.status === 'waiting_on' && t.waitingOn ? `waiting on ${t.waitingOn}` : STATUS_WORDS[t.status]}`;
     return '\n\nTHREADS (what you and Fred are working on, with the CURRENT status; this beats anything older in the diary or memories):'
-      + (open.length ? `\nOPEN:\n${open.map(lineFor).join('\n')}` : '\nOPEN: none')
+      + (open.length ? `\nOPEN:\n${open.map(line).join('\n')}` : '\nOPEN: none')
       + (closed.length ? `\nRECENTLY CLOSED (finished or dropped: don't bring these up, don't suggest testing or redoing them):\n${closed.map((t) => `- ${t.title} — ${STATUS_WORDS[t.status]} ${dayLabel(t.updatedAt)}${t.statusNote ? ` (${t.statusNote})` : ''}`).join('\n')}` : '')
+      + (withClosed ? '' : "\nFinished and dropped threads are not listed: one that the conversation is about comes with the turn, with its status (never bring a closed one back up); memory.threads finds any.")
       + '\nWhen Fred says one is done, dropped, for later or waiting on someone, call memory.thread right away (his word wins). memory.threads finds older ones.';
   }
 

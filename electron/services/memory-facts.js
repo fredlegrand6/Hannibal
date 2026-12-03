@@ -11,9 +11,11 @@
 //     when Fred tells it something lasting, and removed with memory.forget;
 //   • stored locally in data/memory-facts.json (no network, survives restarts,
 //     readable and editable by hand);
-//   • the whole list rides in Claude's system prompt every turn, so it is never
-//     a retrieval miss. The prompt is cached, so this costs almost nothing until
-//     a fact changes.
+//   • the CORE (people and preferences: family, partners, how Fred likes things)
+//     rides in Claude's system prompt every turn, so Hannibal never loses who
+//     Fred is; the other facts (projects, decisions, places…) come with a turn
+//     only when they match what is being said (by meaning, nomic embeddings;
+//     by words when those are down). memory.facts still lists them all.
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -24,8 +26,19 @@ const CATEGORIES = ['person', 'project', 'preference', 'decision', 'place', 'rou
 const MAX_FACTS = 400;            // hard cap; the oldest "other" facts go first
 const MAX_FACT_CHARS = 400;
 const PROMPT_CHAR_BUDGET = 24000; // ~6k tokens in the (cached) system prompt
+const CORE_CHAR_BUDGET = 8000;    // ~2k tokens: the always-on core
+const coreCategories = () => (process.env.HANNIBAL_CORE_FACTS || 'person,preference').split(',').map((c) => c.trim()).filter(Boolean);
+const RELEVANT_MIN = () => Number(process.env.FACT_RELEVANT_MIN) || 0.55;   // nomic cosine: clearly about this
+const RELEVANT_NEAR_TOP = 0.12;
+const cosine = (a, b) => {
+  if (!a || !b || a.length !== b.length) return 0;
+  let d = 0, x = 0, y = 0;
+  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }
+  return x && y ? d / Math.sqrt(x * y) : 0;
+};
+const STOP = new Set('the a an and or of to in on at for with about is was we he she it i you me my our did do what when where who how that this from by be are were have has had fred fred\'s his him de het een en van op te met le la les et du des el los las y'.split(' '));
 
-function createFactStore({ filePath, now = () => new Date().toISOString() } = {}) {
+function createFactStore({ filePath, now = () => new Date().toISOString(), embed = null } = {}) {
   const file = filePath || path.join(__dirname, '..', '..', 'data', 'memory-facts.json');
   let facts = [];
   let seq = 0;
@@ -128,6 +141,91 @@ function createFactStore({ filePath, now = () => new Date().toISOString() } = {}
     return `\n\nWHAT YOU KNOW ABOUT FRED'S WORLD (saved facts — trust these, use them naturally, never recite the list):\n${lines.join('\n')}`;
   }
 
+  // ── the always-on core: people and preferences (who Fred is) ──
+  const isCore = (f) => coreCategories().includes(f.category);
+  // The core facts that fit the budget (newest kept if over it). Core facts
+  // that don't fit are treated like the others: they come with the turn they match.
+  function coreKept() {
+    const kept = [];
+    let used = 0;
+    for (const f of facts.filter(isCore).reverse()) {
+      const line = `- [${f.id}] ${f.text}`;
+      if (used + line.length > CORE_CHAR_BUDGET) break;
+      used += line.length + 1; kept.unshift(f);
+    }
+    return kept;
+  }
+  const inPrompt = () => new Set(coreKept().map((f) => f.id));
+  function renderCore() {
+    if (!facts.some(isCore)) return '';
+    const kept = coreKept();
+    const lines = [];
+    for (const cat of CATEGORIES) {
+      const group = kept.filter((f) => f.category === cat);
+      if (!group.length) continue;
+      lines.push(`${cat[0].toUpperCase()}${cat.slice(1)}s:`);
+      for (const f of group) lines.push(`- [${f.id}] ${f.text}`);
+    }
+    const rest = facts.length - kept.length;
+    return `\n\nWHAT YOU KNOW ABOUT FRED'S WORLD (saved facts, the core: trust these, use them naturally, never recite the list):\n${lines.join('\n')}`
+      + (rest > 0 ? `\n(${rest} more saved facts about projects, decisions, places and routines: the ones that matter for what Fred says arrive with each turn; memory__facts lists them all.)` : '');
+  }
+
+  // ── the other facts, by meaning, for one turn ──
+  let vectors = {};          // fact id → { t: text, v: [..] }
+  const vecFile = `${file.replace(/\.json$/, '')}.vectors.json`;
+  try { const j = JSON.parse(fs.readFileSync(vecFile, 'utf8')); if (j && typeof j === 'object') vectors = j; } catch (_) { vectors = {}; }
+  let embedFn = embed;
+  // Embed the facts in the background once embeddings are there, so the first
+  // turn doesn't wait for it.
+  const warm = () => { if (embedFn) setTimeout(() => { ensureVectors((() => { const ids = inPrompt(); return facts.filter((f) => !ids.has(f.id)); })()).catch(() => {}); }, 3000).unref?.(); };
+  function setEmbed(fn) { embedFn = fn || null; warm(); }
+  async function ensureVectors(list) {
+    if (!embedFn) return false;
+    let changed = false;
+    for (const f of list) {
+      if (vectors[f.id] && vectors[f.id].t === f.text) continue;
+      let v = null;
+      try { v = await embedFn(`search_document: ${f.text}`); } catch (_) { v = null; }
+      if (!Array.isArray(v) || !v.length) return false;   // embeddings down: words only for now
+      vectors[f.id] = { t: f.text, v }; changed = true;
+    }
+    const keep = new Set(facts.map((f) => f.id));
+    for (const id of Object.keys(vectors)) if (!keep.has(id)) { delete vectors[id]; changed = true; }
+    if (changed) { try { fs.writeFileSync(vecFile, JSON.stringify(vectors)); } catch (_) {} }
+    return true;
+  }
+  const terms = (s) => [...new Set(words(s).filter((w) => w.length > 2 && !STOP.has(w)))];
+  // Facts not already in the always-on core that the conversation is about (closest first).
+  async function relevant(text, limit = 6) {
+    const q = String(text || '').trim();
+    const ids = inPrompt();
+    const pool = facts.filter((f) => !ids.has(f.id));
+    if (!q || !pool.length) return [];
+    let qv = null;
+    if (embedFn) { try { qv = await embedFn(`search_query: ${q.slice(0, 2000)}`); } catch (_) { qv = null; } }
+    const haveVecs = Array.isArray(qv) && qv.length ? await ensureVectors(pool) : false;
+    const want = terms(q);
+    const scored = pool.map((f) => {
+      const sem = haveVecs && vectors[f.id] ? cosine(qv, vectors[f.id].v) : 0;
+      const have = new Set(terms(f.text));
+      const hits = want.filter((w) => have.has(w)).length;
+      return { f, sem, hits };
+    });
+    let hit;
+    if (haveVecs) {
+      const top = Math.max(0, ...scored.map((x) => x.sem));
+      hit = scored.filter((x) => (x.sem >= RELEVANT_MIN() && top - x.sem <= RELEVANT_NEAR_TOP) || x.hits >= 2)
+        .sort((a, b) => b.sem - a.sem || b.hits - a.hits);
+    } else {
+      hit = scored.filter((x) => x.hits >= 2 || (x.hits >= 1 && want.length <= 2)).sort((a, b) => b.hits - a.hits);
+    }
+    return hit.slice(0, limit).map((x) => ({ id: x.f.id, category: x.f.category, text: x.f.text }));
+  }
+  warm();
+  const renderRelevant = (list) => (list && list.length
+    ? `Saved facts about this (trust these):\n${list.map((f) => `- [${f.id}] ${f.text}`).join('\n')}` : '');
+
   // Replace the whole list (the desk takes the server's copy, which is the master).
   function replaceAll(list) {
     const clean = (Array.isArray(list) ? list : []).filter((f) => f && f.text && f.id)
@@ -143,7 +241,7 @@ function createFactStore({ filePath, now = () => new Date().toISOString() } = {}
   const all = () => facts.map((f) => ({ ...f }));
 
   load();
-  return { remember, forget, list, renderForPrompt, replaceAll, all, reload: load, get size() { return facts.length; }, file };
+  return { remember, forget, list, renderForPrompt, renderCore, relevant, renderRelevant, setEmbed, replaceAll, all, reload: load, get size() { return facts.length; }, file };
 }
 
 let _default = null;

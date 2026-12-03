@@ -3,6 +3,7 @@
 // Offline, temp files only. Run:  node electron/services/test-memory-facts.js
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
+const sysText = (s) => (Array.isArray(s) ? s.map((b) => b.text).join('\n') : String(s || ''));
 
 const assert = require('assert');
 const os = require('os');
@@ -105,6 +106,15 @@ async function test(name, fn) {
     assert(/Preferences:\n- \[f2\] Prefers short/.test(p));
     assert.strictEqual(fresh().renderForPrompt(), '');
   });
+  await test('core facts over the budget still come back when the turn is about them', async () => {
+    const s = fresh();
+    s.remember('Marco is the Ibiza boat skipper Fred trusts, call him for the Formentera trips', 'person');
+    for (let i = 0; i < 40; i++) s.remember(`Person number ${i} ${'x'.repeat(240)}`, 'person');
+    assert(!/Marco/.test(s.renderCore()), 'the oldest fact no longer fits the core');
+    const r = await s.relevant('Marco the boat skipper for Formentera');
+    assert(r.some((f) => /Marco/.test(f.text)), JSON.stringify(r));
+    assert(!(await s.relevant('Person number 39')).some((f) => /number 39\b/.test(f.text)), 'a fact already in the core is not sent twice');
+  });
   await test('a corrupt file does not crash; it starts empty', () => {
     const file = path.join(TMP, 'corrupt.json');
     fs.writeFileSync(file, '{not json');
@@ -136,8 +146,9 @@ async function test(name, fn) {
   });
 
   console.log('In Claude\'s prompt');
-  await test('saved facts and the memory guidance are in the system prompt', async () => {
+  await test('core facts and the memory guidance are in the system prompt; other facts come with the turn they match', async () => {
     store.remember('Kim is the Revalis reception voice agent', 'project');
+    store.remember('Gaian (12) is Fred\'s younger son', 'person');
     brain._setFactStore(store);
     process.env.ANTHROPIC_API_KEY = 'test-key';
     let req = null;
@@ -146,8 +157,11 @@ async function test(name, fn) {
     }; } } } });
     brain.registerClaudeBrain({ handle: () => {} }, { runTool: async () => ({ tool: 'x', status: 'ok', content: '' }) });
     await brain.chat({ system: 'You are Hannibal.', user: 'who is Kim?' }, () => {});
-    assert(/Kim is the Revalis reception voice agent/.test(req.system));
-    assert(/memory__remember/.test(req.system));
+    assert(/Gaian \(12\) is Fred's younger son/.test(sysText(req.system)), 'family is always on');
+    assert(!/Kim is the Revalis reception voice agent/.test(sysText(req.system)), 'a project fact is not always on');
+    const note = req.messages[req.messages.length - 1];
+    assert(note.role === 'system' && /Kim is the Revalis reception voice agent/.test(note.content), 'it comes with the turn about Kim');
+    assert(/memory__remember/.test(sysText(req.system)));
   });
 
   console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

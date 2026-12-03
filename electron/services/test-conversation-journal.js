@@ -3,6 +3,7 @@
 // brain. Offline, temp files only. Run:  node electron/services/test-conversation-journal.js
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
+const sysText = (s) => (Array.isArray(s) ? s.map((b) => b.text).join('\n') : String(s || ''));
 
 const assert = require('assert');
 const os = require('os');
@@ -126,7 +127,7 @@ const reply = (o) => async () => JSON.stringify(o);
     assert.ok(JSON.parse(fs.readFileSync(live, 'utf8')).history.length >= 2);
     await j.close();
     await brain.chat({ system: 'persona', user: 'and?' });
-    assert.ok(String(seen.system).includes('Fred wants to call Jay tomorrow.'), seen.system);
+    assert.ok(sysText(seen.system).includes('Fred wants to call Jay tomorrow.'), sysText(seen.system));
     brain.setJournal(null);
   });
 
@@ -142,7 +143,7 @@ const reply = (o) => async () => JSON.stringify(o);
         on: (ev, fn) => { h[ev] = fn; },
         finalMessage: async () => ({ content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn', usage: {} }), abort() {} }; },
       create: async (req) => {
-        if (/THREADS/.test(req.system)) { passInput = req.messages[0].content; return { content: [{ type: 'text', text: '{"updates":[{"title":"Call Jay about Mutuele","status":"done","note":"called","source":"fred"}]}' }] }; }
+        if (/THREADS/.test(sysText(req.system))) { passInput = req.messages[0].content; return { content: [{ type: 'text', text: '{"updates":[{"title":"Call Jay about Mutuele","status":"done","note":"called","source":"fred"}]}' }] }; }
         return { content: [{ type: 'text', text: '{"title":"Jay","summary":"Fred called Jay.","open":[]}' }] };
       },
     } } });
@@ -151,9 +152,11 @@ const reply = (o) => async () => JSON.stringify(o);
     brain.setJournal(j, { liveFile: file(), whereName: 'desk' });
     brain.setThreads(th);
     await brain.chat({ system: 'persona', user: 'what about the morning brief?' });
-    assert.ok(/OPEN:\n- \[t-\w+\] Call Jay about Mutuele — open/.test(seen.system), seen.system);
-    assert.ok(/RECENTLY CLOSED[^\n]*\n- Morning brief once a day at 08:00 — done/.test(seen.system), seen.system);
-    assert.ok(!/OPEN THREADS \(left open/.test(seen.system), 'the old never-closing list is gone');
+    assert.ok(/OPEN:\n- \[t-\w+\] Call Jay about Mutuele — open/.test(sysText(seen.system)), sysText(seen.system));
+    // Closed threads are no longer in the always-on list (3 Dec 2026, token cut):
+    // the one this turn is about comes with the turn instead, with its status.
+    assert.ok(!/RECENTLY CLOSED/.test(sysText(seen.system)) && !/Morning brief once a day/.test(sysText(seen.system)), sysText(seen.system));
+    assert.ok(!/OPEN THREADS \(left open/.test(sysText(seen.system)), 'the old never-closing list is gone');
     const note = seen.messages[seen.messages.length - 1].content;
     assert.ok(/Threads this is about \(CURRENT status/.test(note) && /Morning brief once a day at 08:00 — done/.test(note), note);
     brain.noteEvent('Fred called Jay from his phone');

@@ -25,7 +25,8 @@ const path = require('path');
 const MAX_EPISODES = 3000;
 const MAX_PENDING = 400;               // exchanges kept while waiting for a summary
 const MAX_LINE = 1500;                 // chars kept per side of an exchange
-const PROMPT_EPISODES = 12;            // recent episodes in the prompt
+// Recent episodes always in the prompt (older ones come back by meaning, recall()).
+const PROMPT_EPISODES = () => Math.max(0, parseInt(process.env.HANNIBAL_DIARY_IN_PROMPT || '3', 10));
 const PROMPT_DAYS = 21;
 const PROMPT_CHAR_BUDGET = 7000;
 const OPEN_THREAD_EPISODES = 8;        // open threads are taken from this many recent episodes
@@ -179,7 +180,7 @@ function createJournal({ filePath, now = () => Date.now(), summarize = null, idl
   // The block for Claude's system prompt: the recent episodes, then open threads.
   function renderForPrompt({ openThreads = true } = {}) {
     const cutoff = now() - PROMPT_DAYS * 86400000;
-    const recent = episodes.filter((e) => Date.parse(e.end) >= cutoff).slice(-PROMPT_EPISODES);
+    const recent = PROMPT_EPISODES() ? episodes.filter((e) => Date.parse(e.end) >= cutoff).slice(-PROMPT_EPISODES()) : [];
     if (!recent.length) return '';
     const lines = []; let used = 0;
     for (const e of recent.slice().reverse()) {          // newest first while trimming
@@ -191,10 +192,10 @@ function createJournal({ filePath, now = () => Date.now(), summarize = null, idl
     for (const e of episodes.slice(-OPEN_THREAD_EPISODES).reverse()) {
       for (const o of e.open) if (open.length < 10 && !open.some((x) => norm(x) === norm(o))) open.push(`${o} (${dayLabel(e.end, now()).split(' ')[0]})`);
     }
-    return '\n\nYOUR RECENT CONVERSATIONS WITH FRED (your diary, oldest first; use it to follow the thread, never read it out):\n'
+    return '\n\nYOUR LAST CONVERSATIONS WITH FRED (your diary, oldest first; use it to follow the thread, never read it out):\n'
       + lines.join('\n')
       + (openThreads && open.length ? `\nOPEN THREADS (left open in those conversations; follow up when it fits, drop what he has clearly finished):\n${open.map((o) => `- ${o}`).join('\n')}` : '')
-      + '\nOlder conversations: search them with memory.conversations.';
+      + '\nOlder conversations come with a turn when they are about what you are talking about; otherwise search them with memory.conversations.';
   }
 
   // Keyword score per episode (folded words; names and projects count double).
@@ -270,7 +271,7 @@ function createJournal({ filePath, now = () => Date.now(), summarize = null, idl
   // The episodes already in the prompt (renderForPrompt) are not recalled again.
   function recentIds() {
     const cutoff = now() - PROMPT_DAYS * 86400000;
-    return new Set(episodes.filter((e) => Date.parse(e.end) >= cutoff).slice(-PROMPT_EPISODES).map((e) => e.id));
+    return new Set(PROMPT_EPISODES() ? episodes.filter((e) => Date.parse(e.end) >= cutoff).slice(-PROMPT_EPISODES()).map((e) => e.id) : []);
   }
 
   // FOLLOW THE THREAD: older conversations that are about what Fred and

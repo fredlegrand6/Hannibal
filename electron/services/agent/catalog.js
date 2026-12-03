@@ -978,6 +978,15 @@ const TOOLS = [
     ], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
     via: { channel: 'journal:search' },
     returns: '{ ok, count, conversations:[{ when, where, title, summary, people, projects, open }] }' },
+  // What the brain costs (electron/services/token-meter.js): tokens and dollars per model per day.
+  { name: 'usage.tokens', domain: 'memory',
+    description: "How many tokens Hannibal's brain used and what it cost, per model (Opus, Sonnet, Haiku, local Ollama), today and the days before: tokens in, out and read from cache, and dollars. Use it when Fred asks what you cost, how many tokens you used, or which models answered. Desk and server together. Say the totals in a sentence or two (no lists).",
+    params: [
+      { name: 'days', type: 'number', required: false, desc: '1 = today (default), 7 = the last week' },
+      { name: 'local', type: 'boolean', required: false, desc: 'internal: only this side (desk or server)' },
+    ], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
+    via: { channel: 'usage:tokens' },
+    returns: '{ ok, days:[{ date, models:{ id:{ calls, turns, input, output, cacheRead, cacheWrite, cost } }, totalUsd }], summary }' },
   { name: 'memory.facts', domain: 'memory',
     description: 'List the saved facts, optionally one category.',
     params: [{ name: 'category', type: 'enum', required: false, enum: ['person', 'project', 'preference', 'decision', 'place', 'routine', 'other'] }],
