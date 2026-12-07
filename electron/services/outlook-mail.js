@@ -212,6 +212,9 @@ function createOutlookMail(opts = {}) {
         ...(body != null ? { body: json ? JSON.stringify(body) : body } : {}),
       });
       if (res.status === 401 && attempt === 0) continue;
+      // 403 with a token issued before new permissions were granted: a fresh
+      // token carries them, so renew once and try again.
+      if (res.status === 403 && attempt === 0 && !gopts.noRetry403) continue;
       if (gopts.raw && res.ok) return res;
       if (res.status === 202 || res.status === 204) return {};
       let j = {};
@@ -331,9 +334,16 @@ function createOutlookMail(opts = {}) {
     return { ok: true, pending: true, url, done };
   }
   // The Microsoft 365 permissions the current sign-in carries (from the token itself).
+  let renewedForScopes = false;
   async function grantedScopes() {
-    const at = await accessToken();
-    try { return String(JSON.parse(Buffer.from(at.split('.')[1], 'base64url').toString()).scp || '').split(/\s+/).filter(Boolean); } catch (_) { return []; }
+    const scp = (at) => { try { return String(JSON.parse(Buffer.from(at.split('.')[1], 'base64url').toString()).scp || '').split(/\s+/).filter(Boolean); } catch (_) { return []; } };
+    let have = scp(await accessToken());
+    // A token from before the Microsoft 365 permissions were granted: one fresh token picks them up.
+    if (!renewedForScopes && M365_SCOPES.split(' ').some((x) => !have.includes(x))) {
+      renewedForScopes = true;
+      try { have = scp((await refresh()).access_token); } catch (_) {}
+    }
+    return have;
   }
   async function status() {
     if (!clientId()) return { ok: true, connected: false, reason: 'OUTLOOK_CLIENT_ID is not set in .env' };
