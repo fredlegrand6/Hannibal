@@ -64,7 +64,9 @@ const claudeTools = require(path.join(SERVICES, 'claude-tools'));
 
 // Reminders linked to calendar events: set below (linkedReminders), read lazily.
 const info = registerInfo(ipc, { python: CFG.python, searxngUrl: CFG.searxngUrl, metricsLocal: true, reminders: () => linkedReminders,
-  outlookTokenFile: process.env.OUTLOOK_TOKEN_FILE || path.join(CFG.dataDir, 'outlook-token.json') });
+  outlookTokenFile: process.env.OUTLOOK_TOKEN_FILE || path.join(CFG.dataDir, 'outlook-token.json'),
+  // iCloud ⇄ Outlook calendar sync runs here only (HANNIBAL_CAL_SYNC=0 turns it off).
+  calendarSync: process.env.HANNIBAL_CAL_SYNC === '0' ? null : { file: path.join(CFG.dataDir, 'calendar-sync.json') } });
 // Past times, clashes, which calendar/event, reminders, repeats: sorted out
 // before Fred is asked (services/calendar-assist.js).
 claudeTools.setPreflight(info.calendarPreflight, 'calendar');
@@ -454,6 +456,8 @@ if (process.env.BODY_LINK_TOKEN) {
         'nav.eta': ({ destination } = {}) => nav.eta(destination),
         'reminders.cancelId': ({ id } = {}) => reminders.cancel(String(id || '')),
         'reminders.retime': ({ id, ts } = {}) => reminders.retime(String(id || ''), Number(ts)),
+        // "Sync my calendars" at the desk: the sync lives here.
+        'calendar.sync': ({ what } = {}) => (info.calendarSync ? (what === 'status' ? info.calendarSync.status() : info.calendarSync.run()) : { ok: false, error: 'the calendar sync is switched off on the server (HANNIBAL_CAL_SYNC=0)' }),
       },
     });
   } catch (e) { console.warn('[body] link disabled:', e.message); hub = null; }
@@ -528,6 +532,11 @@ const timers = [
   setInterval(() => brief.tick(), 60000),
   setInterval(fireReminders, 30000),
 ];
+// Every 5 minutes. Until Outlook is signed in a run just changes nothing.
+if (info.calendarSync && process.env.HANNIBAL_CAL_SYNC_AUTO !== '0') {
+  info.calendarSync.start(5 * 60000);
+  console.log('[cal-sync] iCloud ⇄ Outlook sync on (every 5 min)');
+}
 console.log(`[server] Hannibal server up: ${claudeTools.toolDefinitions().length} tools, ${facts.size} facts, TZ ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
 
 function shutdown(sig) {

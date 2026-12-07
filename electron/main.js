@@ -549,6 +549,8 @@ const viaServer = (method, params) => (linked()
   ? bodyLink.request(method, params).catch((e) => ({ ok: false, error: `The server didn't answer: ${e.message}` }))
   : Promise.resolve({ ok: false, error: 'That runs on the server (through Fred\'s iPhone), and the desk is not linked to it right now. Ask me on the phone or Telegram.' }));
 ipcMain.handle('reminders:place', (_e, message, place, on) => viaServer('reminders.place', { message, place, on }));
+// iCloud ⇄ Outlook calendar sync runs on the server (one place, no races).
+ipcMain.handle('calendar:sync', (_e, what) => viaServer('calendar.sync', { what }));
 ipcMain.handle('reminders:places', () => viaServer('reminders.places', {}));
 ipcMain.handle('reminders:cancelPlace', (_e, query) => viaServer('reminders.cancelPlace', { query }));
 ipcMain.handle('nav:go', (_e, destination) => viaServer('nav.go', { destination }));
