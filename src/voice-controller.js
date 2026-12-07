@@ -3804,7 +3804,7 @@ RULES:
           // treated as no answer, so he asks again. Short "yes"/"ja" clips are
           // "unknown" and still count, as before.
           if (cfg.addressee !== false && j && j.speaker && j.speaker.tag === 'other') {
-            console.warn('[gate] answer was not Fred\'s voice, ignored:', JSON.stringify(j.transcript || ''), j.speaker);
+            console.warn('[gate] answer was not Fred\'s voice, ignored:', JSON.stringify(j.transcript || ''), JSON.stringify(j.speaker));
             resolve(''); return;
           }
           resolve(fixTranscript(((j && j.transcript) || '').trim()));
