@@ -28,7 +28,9 @@ const { registerInfo } = require('../electron/services/info-handlers');
 const handlers = {};
 const ipc = { handle: (ch, fn) => { handlers[ch] = fn; } };
 const plan = [];
-const cmd = process.argv[2] || 'status';
+// Positional words, without --env <file>.
+const pos = process.argv.slice(2).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').startsWith('--'));
+const cmd = pos[0] || 'status';
 const info = registerInfo(ipc, cmd === 'sync-plan' ? { calendarSync: { file: path.join(os.tmpdir(), `hannibal-sync-plan-${process.pid}.json`), plan } } : {});
 const call = (ch, ...a) => handlers[ch](null, ...a);
 const line = (...a) => console.log(...a);
@@ -40,7 +42,7 @@ const line = (...a) => console.log(...a);
     line(st.connected ? `Connected as ${st.account}` : `Not connected: ${st.reason}`);
     if (!st.connected) { process.exitCode = 1; return; }
     for (const [k, v] of Object.entries(st.parts)) line(`  ${k.padEnd(9)} ${v}`);
-    const who = process.argv[3] || 'Jay';
+    const who = pos[1] || 'Jay';
     const p = await call('m365:people', who);
     line(`\nPEOPLE "${who}": ${p.ok ? p.people.length : 'failed: ' + p.error}`);
     for (const x of (p.people || []).slice(0, 5)) line(`  ${x.name.padEnd(28)} ${(x.emails[0] || '').padEnd(32)} ${x.source}`);
@@ -59,7 +61,7 @@ const line = (...a) => console.log(...a);
     return;
   }
   if (cmd === 'file') {
-    const q = process.argv.slice(3).join(' ');
+    const q = pos.slice(1).join(' ');
     const f = await call('m365:files-find', q, 5);
     if (!f.ok || !f.files.length) { line(f.ok ? 'nothing found' : f.error); return; }
     for (const x of f.files) line(`  ${x.name}  (${x.modified}, ${x.where})`);
