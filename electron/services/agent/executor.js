@@ -249,6 +249,10 @@ function summarizeAction(step, params) {
       const body = String(p.body || '').trim();
       return `Send an email to ${p.to} about “${p.subject || ''}”: “${body.length > 1200 ? body.slice(0, 1200) + '…' : body}” — send it?`;
     }
+    case 'teams.send': {
+      const text = String(p.text || '').trim();
+      return `Send this Teams message to ${p.to}: “${text.length > 1200 ? text.slice(0, 1200) + '…' : text}” — send it?`;
+    }
     // Calendar questions read back everything (Fred, 22 Nov): title, weekday +
     // date, time, length, calendar. Claude's path gets an even fuller one from
     // the calendar preflight (calendar-assist.js); this is the fallback wording.

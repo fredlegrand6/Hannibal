@@ -13,6 +13,9 @@ const path = require('path');
 const { createCalendarAccount } = require('./caldav');
 const assist = require('./calendar-assist');
 const { createOutlookMail } = require('./outlook-mail');
+const { createMicrosoft365, registerMicrosoft365 } = require('./microsoft365');
+const { createCalendarSync, createStore: createSyncStore } = require('./calendar-sync');
+const { icloudAdapter, outlookAdapter, dryRun } = require('./calendar-sync-adapters');
 
 function registerInfo(ipcMain, opts = {}) {
   const calendarAccount = opts.calendarAccount || createCalendarAccount();
@@ -21,6 +24,9 @@ function registerInfo(ipcMain, opts = {}) {
   const linkedReminders = () => { try { return typeof opts.reminders === 'function' ? opts.reminders() : opts.reminders || null; } catch (_) { return null; } };
   const tz = () => assist.fredTz(opts.env || process.env);
   const nowFn = opts.now || (() => Date.now());   // tests pin the clock
+  // Handlers the calendar sync also calls directly (registered as usual).
+  const handlers = {};
+  const reg = (channel, fn) => { handlers[channel] = fn; ipcMain.handle(channel, fn); };
 // ── SYSTEM METRICS: ssh to GEX131, return a raw snapshot for the right-rail gauges.
 // One ssh round-trip returns four @@-delimited sections. CPU% and NET rate are
 // computed in the renderer from deltas between polls (cumulative counters here).
@@ -175,6 +181,9 @@ async function fetchCalendar(days) {
     const k = `${e.uid}|${e.ts}`; if (seen.has(k)) return false; seen.add(k); return true;
   }).map(({ uid, href, ...e }) => (href ? { ...e, id: href, ...(uid ? { uid } : {}) } : e));
   if (failed.length) console.log('[calendar] skipped:', failed.join('; '));
+  // A calendar that failed for another reason than iCloud's read-only 403 list: the
+  // list is incomplete (the calendar sync then changes nothing).
+  const partial = failed.some((m) => !/caldav 403\b/.test(String(m)));
   // Each event's own reminder, when Hannibal set one with it and it is still
   // to come. A reminder that fired or was cancelled is not shown at all.
   const lr = linkedReminders();
@@ -188,7 +197,7 @@ async function fetchCalendar(days) {
       }
     } catch (_) {}
   }
-  return { ok: true, events: list };
+  return { ok: true, events: list, ...(partial ? { partial: true } : {}) };
 }
 ipcMain.handle('calendar:events', (_e, days) => fetchCalendar(days));
 
@@ -336,7 +345,7 @@ async function remindersAfterMove(ev, start) {
 }
 const notChecked = (what) => ({ ok: false, verified: false, could_not_check: true, error: `iCloud said yes to ${what}, but I could not read the calendar back to check it. It may have worked: do NOT do it again; look with calendar.events first.` });
 
-ipcMain.handle('calendar:delete', async (_e, id, title, _when, occurrence, scope) => {
+reg('calendar:delete', async (_e, id, title, _when, occurrence, scope) => {
   if (!id) return { ok: false, error: 'which event? Look it up with calendar.events first (or describe it with find and day)' };
   // Repeating: only ever with Fred's explicit choice ("this" or "all"), never guessed from an occurrence.
   const one = scope === 'this';
@@ -368,7 +377,7 @@ ipcMain.handle('calendar:delete', async (_e, id, title, _when, occurrence, scope
   } catch (e) { return { ok: false, error: e.message }; }
 });
 
-ipcMain.handle('calendar:move', async (_e, id, start, minutes, title, occurrence, scope) => {
+reg('calendar:move', async (_e, id, start, minutes, title, occurrence, scope) => {
   if (!id) return { ok: false, error: 'which event? Look it up with calendar.events first (or describe it with find and day)' };
   const one = scope === 'this';
   const { a, ev, error } = await locate(id, title, { scope: one ? 'this' : scope === 'all' ? 'all' : undefined });
@@ -580,8 +589,33 @@ ipcMain.handle('mail:connect', async () => {
       + '(If Microsoft refuses the code, say "connect Outlook" at the desk instead, then the desk passes the sign-in on.)' };
 });
 
+// ── MICROSOFT 365: contacts, OneDrive/SharePoint files, Teams, To Do, OneNote
+// (microsoft365.js), on the same Microsoft sign-in as the mail.
+const m365 = opts.m365 || createMicrosoft365({ outlook, env: opts.env || process.env });
+registerMicrosoft365(ipcMain, m365);
+
+// ── CALENDAR SYNC iCloud ⇄ Outlook (calendar-sync.js). Only where opts.calendarSync
+// is set (the always-on server), so two places never sync at the same time.
+let calendarSync = null;
+if (opts.calendarSync) {
+  let ic = icloudAdapter({ fetchCalendar, calendarAccount, calendarMove: handlers['calendar:move'], calendarDelete: handlers['calendar:delete'], tz, env: opts.env || process.env, now: nowFn });
+  let ol = outlookAdapter({ graph: outlook.graph, tz, myAddress: async () => { try { return (await outlook.whoAmI()).address; } catch (_) { return ''; } } });
+  // scripts/m365.js sync-plan: everything read for real, nothing written.
+  if (opts.calendarSync.plan) { ic = dryRun(ic, 'iCloud', opts.calendarSync.plan); ol = dryRun(ol, 'Outlook', opts.calendarSync.plan); }
+  calendarSync = createCalendarSync({
+    icloud: ic,
+    outlook: ol,
+    store: createSyncStore(opts.calendarSync.file),
+    now: nowFn,
+    startOfToday: (t) => { const d = assist.dayOf(t, tz()); return assist.wallMs(d.y, d.mo, d.d, 0, 0, tz()); },
+  });
+  ipcMain.handle('calendar:sync', async (_e, what) => (what === 'status' ? calendarSync.status() : calendarSync.run()));
+}
+
 // For the nudges (nudges.js): the same reads, called directly.
 return {
+  m365,
+  calendarSync,
   calendar: (days) => fetchCalendar(days),
   // Run by claude-tools before the voice gate for calendar.add/move/delete
   // (calendar-assist.js): past times, clashes, which calendar, the reminder,

@@ -35,6 +35,12 @@ const crypto = require('crypto');
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SCOPES = 'offline_access User.Read Mail.ReadWrite Mail.Send';
+// What a (new) sign-in asks for: mail plus the rest of Microsoft 365 (microsoft365.js,
+// calendar-sync.js). The app registration "Hannibal" has these admin-consented, so a
+// renewed token carries them all, even one that was first signed in with mail only.
+const M365_SCOPES = 'Calendars.ReadWrite Contacts.Read People.Read User.ReadBasic.All Files.Read.All Sites.Read.All '
+  + 'Chat.Read ChatMessage.Send Chat.Create Tasks.ReadWrite Notes.ReadWrite';
+const SIGNIN_SCOPES = `${SCOPES} ${M365_SCOPES}`;
 const ACCOUNT = 'outlook';
 const VALID_ADDR = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/;
 
@@ -195,22 +201,30 @@ function createOutlookMail(opts = {}) {
   }
 
   // One Graph call; on a 401 the token is renewed once and the call repeated.
-  async function graph(method, p, body, extraHeaders = {}) {
+  // opts.raw: hand back the Response itself (file downloads); opts.text: send body as is.
+  async function graph(method, p, body, extraHeaders = {}, gopts = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const at = attempt === 0 ? await accessToken() : (await refresh()).access_token;
+      const json = body != null && !gopts.text;
       const res = await fetchFn(p.startsWith('http') ? p : GRAPH + p, {
-        method, signal: AbortSignal.timeout(30000),
-        headers: { Authorization: `Bearer ${at}`, Prefer: 'IdType="ImmutableId"', ...(body ? { 'Content-Type': 'application/json' } : {}), ...extraHeaders },
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        method, signal: AbortSignal.timeout(gopts.timeoutMs || 30000),
+        headers: { Authorization: `Bearer ${at}`, Prefer: 'IdType="ImmutableId"', ...(json ? { 'Content-Type': 'application/json' } : {}), ...extraHeaders },
+        ...(body != null ? { body: json ? JSON.stringify(body) : body } : {}),
       });
       if (res.status === 401 && attempt === 0) continue;
+      if (gopts.raw && res.ok) return res;
       if (res.status === 202 || res.status === 204) return {};
       let j = {};
       try { j = await res.json(); } catch (_) {}
       if (!res.ok) {
         const msg = (j.error && (j.error.message || j.error.code)) || `HTTP ${res.status}`;
-        if (res.status === 404) throw new Error('that message is not in the Outlook mailbox any more');
-        throw new Error(`Outlook: ${msg}`);
+        if (res.status === 404) {
+          const e = new Error(gopts.notFound || 'that message is not in the Outlook mailbox any more'); e.status = 404; throw e;
+        }
+        if (res.status === 403) {
+          const e = new Error(`Microsoft 365 refused this (${msg}). Hannibal may need to sign in again once: say "connect Outlook"`); e.status = 403; throw e;
+        }
+        const e = new Error(`Outlook: ${msg}`); e.status = res.status; throw e;
       }
       return j;
     }
@@ -232,7 +246,7 @@ function createOutlookMail(opts = {}) {
   async function connect({ onDone } = {}) {
     if (!clientId()) return { ok: false, error: 'OUTLOOK_CLIENT_ID is not set in .env yet (Fred makes the Azure app registration first)' };
     if (pendingLogin && pendingLogin.expires > now()) return { ok: true, pending: true, code: pendingLogin.code, url: pendingLogin.url, message: pendingLogin.message };
-    const { status, j } = await form(authUrl('devicecode'), { client_id: clientId(), scope: SCOPES });
+    const { status, j } = await form(authUrl('devicecode'), { client_id: clientId(), scope: SIGNIN_SCOPES });
     if (status !== 200 || !j.device_code) return { ok: false, error: `Microsoft refused the sign-in: ${j.error_description ? String(j.error_description).split('\n')[0] : j.error || status}` };
     const login = { code: j.user_code, url: j.verification_uri || 'https://microsoft.com/devicelogin', message: j.message,
       expires: now() + (Number(j.expires_in) || 900) * 1000 };
@@ -290,7 +304,7 @@ function createOutlookMail(opts = {}) {
         result = { ok: false, error: `${u.searchParams.get('error')}: ${String(u.searchParams.get('error_description') || '').split('\n')[0]}` };
       } else {
         const r = await form(authUrl('token'), { client_id: clientId(), grant_type: 'authorization_code', code: u.searchParams.get('code') || '',
-          redirect_uri: redirect, code_verifier: verifier, scope: SCOPES });
+          redirect_uri: redirect, code_verifier: verifier, scope: SIGNIN_SCOPES });
         if (r.status === 200 && r.j.access_token) {
           tok = null; me = null;
           keep(r.j);
@@ -312,9 +326,14 @@ function createOutlookMail(opts = {}) {
     const redirect = `http://localhost:${server.address().port}`;
     const timer = setTimeout(() => { server.close(); finish({ ok: false, error: 'nobody signed in within 10 minutes' }); }, 600000);
     const url = authUrl('authorize') + '?' + new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: redirect,
-      response_mode: 'query', scope: SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account' }).toString();
+      response_mode: 'query', scope: SIGNIN_SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account' }).toString();
     if (openUrl) try { openUrl(url); } catch (_) {}
     return { ok: true, pending: true, url, done };
+  }
+  // The Microsoft 365 permissions the current sign-in carries (from the token itself).
+  async function grantedScopes() {
+    const at = await accessToken();
+    try { return String(JSON.parse(Buffer.from(at.split('.')[1], 'base64url').toString()).scp || '').split(/\s+/).filter(Boolean); } catch (_) { return []; }
   }
   async function status() {
     if (!clientId()) return { ok: true, connected: false, reason: 'OUTLOOK_CLIENT_ID is not set in .env' };
@@ -428,10 +447,11 @@ function createOutlookMail(opts = {}) {
   const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { return { ok: false, error: e.message } } };
   return {
     tokenFile,
+    graph, whoAmI, grantedScopes,   // for microsoft365.js and calendar-sync.js (they throw; wrap them)
     connect, connectBrowser, status: safe(status),
     inbox: safe(inbox), readBody: safe(readBody), triage: safe(triage), waiting: safe(waiting),
     seen: safe(seen), reply: safe(reply), write: safe(write),
   };
 }
 
-module.exports = { createOutlookMail, defaultTokenFile, preview, htmlToText, replyTarget, isBulk, seal, unseal, keyOf, SCOPES };
+module.exports = { createOutlookMail, defaultTokenFile, preview, htmlToText, escHtml, replyTarget, isBulk, seal, unseal, keyOf, SCOPES, SIGNIN_SCOPES, M365_SCOPES };

@@ -77,7 +77,7 @@ async function test(name, fn) {
     });
     const m = /Hannibal server up: (\d+) tools/.exec(out);
     assert.ok(m, out);
-    assert.strictEqual(Number(m[1]), 41, out);   // incl. mail.connectOutlook, usage.tokens, spots.save/find/forget, meetings.find/recent/retry, nav.go/eta, reminders.place/places/cancelPlace, mail.*, memory.conversations, memory.threads/thread, calendar.add/delete/move, reminders.recent, voice.dropouts
+    assert.strictEqual(Number(m[1]), 55, out);   // incl. m365.status, people.find, files.find/read, teams.chats/read/send, todo.list/add/complete, onenote.find/read/add, calendar.sync, mail.connectOutlook, usage.tokens, spots.save/find/forget, meetings.find/recent/retry, nav.go/eta, reminders.place/places/cancelPlace, mail.*, memory.conversations, memory.threads/thread, calendar.add/delete/move, reminders.recent, voice.dropouts
     assert.ok(/SIGTERM, stopping/.test(out), out);
   });
 
