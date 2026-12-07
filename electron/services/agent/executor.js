@@ -2,7 +2,7 @@
 // EXECUTOR — walks a Planner plan and runs it. (Stage 3: READ steps only.)
 //
 // Runs in the Electron MAIN process, because it must reach the real service
-// handles already wired there: the SSH metrics call, Zoho mail, the file
+// handles already wired there: the SSH metrics call, Outlook mail, the file
 // system, screen capture, web fetch, the persisted lists, etc. Those all live
 // as `ipcMain.handle(...)` handlers in main.js / system-control.js.
 //
@@ -240,7 +240,7 @@ function summarizeAction(step, params) {
       const bodyPrev = p.body ? ` — “${flat(p.body).slice(0, 160)}${flat(p.body).length > 160 ? '…' : ''}”` : '';
       return `Open a pre-filled email to ${p.to}${p.subject ? ` about ${q(p.subject)}` : ''}${bodyPrev} — go ahead?`;
     }
-    // Real sends from Zoho: Fred sees/hears the WHOLE draft and who gets it.
+    // Real sends from Outlook: Fred sees/hears the WHOLE draft and who gets it.
     case 'mail.reply': {
       const body = String(p.body || '').trim();
       return `Send this reply to ${p.to}: “${body.length > 1200 ? body.slice(0, 1200) + '…' : body}” — send it?`;

@@ -14,7 +14,7 @@
 //                                            web, vision, lists, persistence)
 //   • electron/services/system-control.js — 'browser-action' + 'mac-control'
 //   • electron/services/imap-mail.py /
-//     imap-read-body.py                   — spawned by main for Zoho IMAP
+//     imap-read-body.py                   — old Zoho IMAP (only with MAIL_PROVIDER=zoho); mail is Outlook (outlook-mail.js)
 //   • src/voice-controller.js (renderer)  — Qdrant memory + LLM translation
 //
 // SIDE-EFFECT RULE (how 'read' vs 'write' was assigned — applied consistently):
@@ -70,20 +70,20 @@ const EXECUTOR = {
 //   via         — concrete invocation today (IPC channel + action, or renderer fn)
 //   note?       — caveat worth carrying forward
 const TOOLS = [
-  // ═══════════════════════ MAIL (Zoho IMAP) ═══════════════════════
+  // ═══════════════════════ MAIL (Outlook / Microsoft 365) ═══════════════════════
   { name: 'mail.inbox', domain: 'mail',
-    description: 'Zoho inbox summary over IMAP: unread count + latest messages.',
+    description: "Fred's Outlook inbox: unread count + latest messages.",
     params: [], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
     via: { channel: 'mail:inbox' },
-    returns: '{ ok, unread, messages:[{ from, subject, time, unread, uid }] }  (messages[0] = newest)',
-    note: 'Spawns electron/services/imap-mail.py. Mail is Zoho (imap.zoho.eu), not Nextcloud/Apple Mail.' },
+    returns: '{ ok, unread, messages:[{ from, subject, time, unread, uid, account }] }  (messages[0] = newest)',
+    note: 'Mail is Outlook (Microsoft 365, via Microsoft Graph in outlook-mail.js). His old mailbox is switched off. If it says Outlook is not connected, offer mail.connectOutlook.' },
   { name: 'mail.readBody', domain: 'mail',
-    description: 'Read the full body of one message by its IMAP UID.',
-    params: [{ name: 'uid', type: 'string', required: true, desc: 'IMAP UID from mail.inbox' }],
+    description: 'Read the full body of one message by its uid.',
+    params: [{ name: 'uid', type: 'string', required: true, desc: 'uid from mail.inbox / mail.triage (copy it exactly)' }],
     side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
     via: { channel: 'mail:read-body' },
-    returns: '{ ok, from (display name), from_email (use this as a reply recipient), subject, date, body }',
-    note: 'Spawns electron/services/imap-read-body.py. For a reply, send to {{N.from_email}}, not {{N.from}}.' },
+    returns: '{ ok, from (display name), from_email (use this as a reply recipient), subject, date, body, account }',
+    note: 'For a reply, send to {{N.from_email}}, not {{N.from}}.' },
   { name: 'mail.send', domain: 'mail',
     description: 'Open a pre-filled compose window via a mailto: URL.',
     params: [
@@ -96,21 +96,21 @@ const TOOLS = [
     // cancel-beat even though mailto only opens a draft today — protects the
     // future SMTP version, which would actually send.
     permission: { key: 'to', match: 'exact', ceiling: 'cancel-beat' },
-    note: 'Opens the default mail client compose window (mailto:); does NOT auto-send. Outbound → write. Prefer mail.reply / mail.write, which really send from Zoho.' },
+    note: 'Opens the default mail client compose window (mailto:); does NOT auto-send. Outbound → write. Prefer mail.reply / mail.write, which really send from Outlook.' },
   { name: 'mail.triage', domain: 'mail',
-    description: "Fred's unread Zoho mail from the last few days, with sender, subject and a short preview of each, to tell him what matters.",
+    description: "Fred's unread Outlook mail from the last few days, with sender, subject and a short preview of each, to tell him what matters.",
     params: [
       { name: 'days', type: 'number', required: false, desc: 'how many days back (default 3)' },
       { name: 'limit', type: 'number', required: false, desc: 'max messages (default 20)' },
     ], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
     via: { channel: 'mail:triage' },
-    returns: '{ ok, unread_total, messages:[{ uid, from, from_email, subject, date, to_me_directly, newsletter, preview }] }',
+    returns: '{ ok, unread_total, messages:[{ uid, from, from_email, subject, date, to_me_directly, newsletter, preview, account }] }',
     note: 'Use this first for "what\'s in my mail / anything important". Lead with what needs Fred (clients, money, deadlines, people he knows), '
       + 'skip newsletters and notifications unless asked. Read a full mail with mail.readBody before drafting a reply.' },
   { name: 'mail.reply', domain: 'mail',
-    description: "Send a reply from Fred's Zoho address to one email (threaded, quotes the original, saved in Sent).",
+    description: "Send a reply from Fred's Outlook address to one email (threaded, quotes the original, saved in Sent Items).",
     params: [
-      { name: 'uid', type: 'string', required: true, desc: 'IMAP UID from mail.triage / mail.inbox' },
+      { name: 'uid', type: 'string', required: true, desc: 'uid from mail.triage / mail.inbox (copy it exactly)' },
       { name: 'to', type: 'string', required: true, desc: 'the sender address to reply to (from_email); the send is refused if it does not match the original sender' },
       { name: 'body', type: 'string', required: true, desc: "the reply text in Fred's voice, in the language of the original mail, signed as Fred" },
     ], side_effect: SIDE_EFFECT.WRITE, confirm: true, executor: EXECUTOR.MAIN,
@@ -119,7 +119,7 @@ const TOOLS = [
     returns: '{ ok, sent_to, subject }',
     note: 'Really sends. Fred hears or reads the full draft and says yes first, every time. Draft first, then call this once he likes it.' },
   { name: 'mail.write', domain: 'mail',
-    description: "Send a new email from Fred's Zoho address to one recipient (saved in Sent).",
+    description: "Send a new email from Fred's Outlook address to one recipient (saved in Sent Items).",
     params: [
       { name: 'to', type: 'string', required: true, desc: 'one email address (from a mail he received, a contact or Fred himself)' },
       { name: 'subject', type: 'string', required: true },
@@ -130,16 +130,23 @@ const TOOLS = [
     returns: '{ ok, sent_to, subject }',
     note: 'Really sends. Never guess an address. Fred approves the full text first, every time.' },
   { name: 'mail.markRead', domain: 'mail',
-    description: 'Mark one Zoho email as read (when Fred has dealt with it or says skip).',
+    description: 'Mark one Outlook email as read (when Fred has dealt with it or says skip).',
     params: [{ name: 'uid', type: 'string', required: true }],
     side_effect: SIDE_EFFECT.WRITE, confirm: false, executor: EXECUTOR.MAIN,
     via: { channel: 'mail:seen' },
     returns: '{ ok }' },
+  { name: 'mail.connectOutlook', domain: 'mail',
+    description: 'Sign Hannibal in to Fred\'s Outlook (Microsoft 365) once, or check that he is signed in.',
+    params: [], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
+    via: { channel: 'mail:connect' },
+    returns: '{ ok, connected, account } or { ok, connected:false, code, url, say }',
+    note: 'Use when Fred says "connect Outlook" or a mail tool says Outlook is not connected / the sign-in expired. '
+      + 'Tell Fred the code and the link (say) exactly; he signs in on any device and Hannibal picks it up by himself. No password is ever asked.' },
   { name: 'mail.checkAppleMail', domain: 'mail',
     description: 'LEGACY: unread count + latest senders/subjects from Apple Mail.app.',
     params: [], side_effect: SIDE_EFFECT.READ, executor: EXECUTOR.MAIN,
     via: { channel: 'mac-control', action: 'email-check' },
-    note: 'Reads Apple Mail, not Zoho. Prefer mail.inbox. Kept for completeness.' },
+    note: 'Reads Apple Mail, not Outlook. Prefer mail.inbox. Kept for completeness.' },
 
   // ═══════════════════════ CALENDAR ═══════════════════════
   { name: 'calendar.events', domain: 'calendar',

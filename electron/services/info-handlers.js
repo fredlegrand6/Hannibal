@@ -1,9 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────
 // INFO HANDLERS — the read tools that need no Mac: GEX131 health, calendar
-// (Apple Calendar over CalDAV, see caldav.js), mail (Zoho IMAP via the Python scripts next to this file)
+// (Apple Calendar over CalDAV, see caldav.js), mail (Outlook / Microsoft 365 over Graph, see outlook-mail.js;
+// MAIL_PROVIDER=zoho brings back the old Zoho IMAP scripts next to this file)
 // and the web (SearXNG search + page fetch). Registered by the desk app
 // (electron/main.js) and by the always-on server (server/hannibal-server.js).
-//   opts: { python, searxngUrl, metricsLocal }
+//   opts: { python, searxngUrl, metricsLocal, outlookTokenFile }
 // ─────────────────────────────────────────────────────────────────────────
 'use strict';
 
@@ -11,6 +12,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const { createCalendarAccount } = require('./caldav');
 const assist = require('./calendar-assist');
+const { createOutlookMail } = require('./outlook-mail');
 
 function registerInfo(ipcMain, opts = {}) {
   const calendarAccount = opts.calendarAccount || createCalendarAccount();
@@ -422,7 +424,12 @@ ipcMain.handle('calendar:move', async (_e, id, start, minutes, title, occurrence
 // ── MAIL: Zoho inbox summary over IMAP (stdlib imaplib via a spawned Python
 // script — same pattern as TTS/wakeword, no npm deps). Returns unread count +
 // the latest few messages for the left-rail Mail panel. ──
+// Fred's mail is Outlook (Microsoft 365) since Dec 2026. Zoho is off unless MAIL_PROVIDER=zoho.
+const useZoho = () => String((opts.env || process.env).MAIL_PROVIDER || '').toLowerCase() === 'zoho';
+const outlook = opts.outlook || createOutlookMail({ env: opts.env || process.env, tokenFile: opts.outlookTokenFile, fetch: opts.fetch });
+
 ipcMain.handle('mail:inbox', async () => {
+  if (!useZoho()) return outlook.inbox();
   if (!process.env.ZOHO_APP_PW) return { ok: false, error: 'Zoho app password not set in .env' };
   try {
     const { so, se, code } = await new Promise((resolve) => {
@@ -448,6 +455,7 @@ ipcMain.handle('mail:inbox', async () => {
 
 // ── MAIL: read full body of a specific message by IMAP UID ──
 ipcMain.handle('mail:read-body', async (_e, uid) => {
+  if (!useZoho()) return uid ? outlook.readBody(uid) : { ok: false, error: 'No message UID provided' };
   if (!process.env.ZOHO_APP_PW) return { ok: false, error: 'Zoho app password not set' };
   if (!uid) return { ok: false, error: 'No message UID provided' };
   try {
@@ -548,10 +556,22 @@ function zoho(args, input) {
     p.stdin.end(input ? JSON.stringify(input) : '');
   });
 }
-ipcMain.handle('mail:triage', (_e, days, limit) => zoho(['triage', String(Math.min(Math.max(Number(days) || 3, 1), 30)), String(Math.min(Math.max(Number(limit) || 20, 1), 40))]));
-ipcMain.handle('mail:reply', (_e, uid, to, body) => zoho(['reply'], { uid, to, body }));
-ipcMain.handle('mail:write', (_e, to, subject, body) => zoho(['write'], { to, subject, body }));
-ipcMain.handle('mail:seen', (_e, uid) => zoho(['seen', String(uid || '')]));
+ipcMain.handle('mail:triage', (_e, days, limit) => {
+  const d = Math.min(Math.max(Number(days) || 3, 1), 30), n = Math.min(Math.max(Number(limit) || 20, 1), 40);
+  return useZoho() ? zoho(['triage', String(d), String(n)]) : outlook.triage(d, n);
+});
+ipcMain.handle('mail:reply', (_e, uid, to, body) => (useZoho() ? zoho(['reply'], { uid, to, body }) : outlook.reply({ uid, to, body })));
+ipcMain.handle('mail:write', (_e, to, subject, body) => (useZoho() ? zoho(['write'], { to, subject, body }) : outlook.write({ to, subject, body })));
+ipcMain.handle('mail:seen', (_e, uid) => (useZoho() ? zoho(['seen', String(uid || '')]) : outlook.seen(uid)));
+// Sign Hannibal in to Outlook once (device code), or say whether he is.
+ipcMain.handle('mail:connect', async () => {
+  const st = await outlook.status();
+  if (st.connected) return { ok: true, connected: true, account: st.account, say: `Outlook is already connected (${st.account}).` };
+  const r = await outlook.connect();
+  if (!r.ok) return r;
+  return { ok: true, connected: false, code: r.code, url: r.url,
+    say: `To connect Outlook, open ${r.url} on any device, type the code ${r.code}, and sign in with your Microsoft 365 account. I'll pick it up by myself.` };
+});
 
 // For the nudges (nudges.js): the same reads, called directly.
 return {
@@ -566,7 +586,8 @@ return {
     env: opts.env || process.env,
     now: nowFn,
   }),
-  waitingMail: (hours = 48, days = 7) => zoho(['waiting', String(hours), String(days)]),
+  waitingMail: (hours = 48, days = 7) => (useZoho() ? zoho(['waiting', String(hours), String(days)]) : outlook.waiting(hours, days)),
+  outlook,
 };
 }
 

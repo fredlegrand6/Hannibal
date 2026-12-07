@@ -1483,7 +1483,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       await morningBriefing();
       return true;
     }
-    // Email read/summary — fed by Zoho IMAP, NEVER opens a browser.
+    // Email read/summary — fed by Outlook (Microsoft Graph), NEVER opens a browser.
     if (cmd.kind === 'mail') { await readEmailViaIMAP(cmd.mode); return true; }
     // Behavior log — speak last N commands or today's commands.
     if (cmd.kind === 'behavior-recent') { await readBehaviorLog(cmd.mode); return true; }
@@ -2402,11 +2402,11 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     startListening({ conversation: true });
   }
 
-  // Speak the user's Zoho inbox WITHOUT opening a browser. `mode='singular'`
+  // Speak the user's Outlook inbox WITHOUT opening a browser. `mode='singular'`
   // reads the most recent unread message in full (subject + body); `'plural'`
   // summarizes the unread inbox. Mail data flows through the existing IPC
   // bridge — `mailInbox()` for the list and `readMailBody(uid)` for the body —
-  // both implemented in electron/services/imap-mail.py / imap-read-body.py.
+  // both implemented in electron/services/outlook-mail.js (via info-handlers.js).
   async function readEmailViaIMAP(mode) {
     emitModel('system');
     setPhase('thinking');
@@ -3305,8 +3305,8 @@ YOU CAN EXECUTE THESE ACTIONS by including them in your response:
 [WHATSAPP: search|name] — open WhatsApp and search for a contact
 
 [EMAIL: send|{"to":"email","subject":"text","body":"text"}] — compose an email
-[EMAIL: check|] — fetch the Zoho inbox summary (unread count + recent senders).
-  Fred's email is Zoho Mail, NOT Gmail. Never open Gmail or any browser for
+[EMAIL: check|] — fetch the Outlook inbox summary (unread count + recent senders).
+  Fred's email is Outlook (Microsoft 365), NOT Gmail. Never open Gmail or any browser for
   email; the inbox is already loaded via IMAP. Most "read email" / "check
   email" phrasings hit a faster local path before you see them — if it
   reached you, the user wants something the fast path doesn't cover.
@@ -3333,7 +3333,7 @@ multi-step tasks where the next step depends on what's now on screen.
 
   GOOD use of [CONTINUE]:
     "find that email from Jean-Marc and open the link inside it"
-      → [EMAIL: check|] [CONTINUE]   ← read the Zoho inbox summary
+      → [EMAIL: check|] [CONTINUE]   ← read the Outlook inbox summary
       next step: locate the email by sender, open the link.
     "send Robert an email then check my calendar"
       → [EMAIL: send|{…}] [CONTINUE]
@@ -3349,7 +3349,7 @@ WEBSITES vs APPS — this is critical:
   chatgpt, supabase, vercel, github, drive, docs, sheets, n8n, lovable,
   stripe, twitter, x, linkedin, youtube, revalis, suite synq, mellow yellow.
   Example: "open Supabase" → [BROWSER: bookmark|supabase]   (NOT an app)
-- EMAIL: Fred uses Zoho Mail, NOT Gmail. NEVER emit [BROWSER: bookmark|gmail],
+- EMAIL: Fred uses Outlook (Microsoft 365), NOT Gmail. NEVER emit [BROWSER: bookmark|gmail],
   [BROWSER: open|gmail.com], or any browser path for "read email", "check
   email", "any new mail", etc. Use [EMAIL: check|] only — and even that is
   usually unnecessary because "read email"-style phrasing hits a local
@@ -4996,7 +4996,7 @@ function parseCommand(text) {
       || (/\b(start|begin|enable|turn on)\b/.test(t) && /\bwatch(ing)?\b/.test(t)))
     return { kind: 'watch-on' };
 
-  // ── Email read / summary (Zoho IMAP, no browser) ───────────────────────────
+  // ── Email read / summary (Outlook, no browser) ───────────────────────────
   // Singular ("read email") → speak the full body of the most recent unread.
   // Plural ("read emails" / "read my inbox" / "any new email") → summarize
   // unread count + top 3 senders. Both use window.hannibal.mailInbox() /
@@ -5308,7 +5308,7 @@ function parseCommand(text) {
   if ((openMatch = t.match(/^(?:open|launch|start)\s+(.+)$/))) {
     const target = openMatch[1].trim();
     const WEB_ONLY = new Set([
-      // gmail removed — Fred uses Zoho Mail. "Open Gmail" should NOT navigate
+      // gmail removed — Fred uses Outlook (Microsoft 365). "Open Gmail" should NOT navigate
       // to Google Mail; if he says "read email" it routes to readEmailViaIMAP.
       'chatgpt', 'supabase', 'vercel', 'drive', 'docs', 'sheets',
       'lovable', 'n8n', 'revalis', 'stripe', 'suite synq', 'mellow yellow',
@@ -5674,7 +5674,7 @@ async function executeAction({ type, action, params }) {
       return window.hannibal.macControl('whatsapp-' + action, payload);
     }
     case 'EMAIL':
-      // 'check' goes to Zoho IMAP (the user does NOT use macOS Mail / Gmail).
+      // 'check' goes to Outlook (the user does NOT use macOS Mail / Gmail).
       // We don't need to surface the data to the LLM here — the LLM already
       // narrated its own prose before the tag fires; this just keeps the
       // bookkeeping clean and avoids the legacy macOS Mail AppleScript path.
