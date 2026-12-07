@@ -567,10 +567,17 @@ ipcMain.handle('mail:seen', (_e, uid) => (useZoho() ? zoho(['seen', String(uid |
 ipcMain.handle('mail:connect', async () => {
   const st = await outlook.status();
   if (st.connected) return { ok: true, connected: true, account: st.account, say: `Outlook is already connected (${st.account}).` };
+  // On the Mac: the Microsoft sign-in page opens in the browser (the Revalis tenant blocks device codes).
+  if (process.platform === 'darwin') {
+    const r = await outlook.connectBrowser({ openUrl: (u) => spawn('open', [u], { stdio: 'ignore', detached: true }).unref() });
+    if (!r.ok) return r;
+    return { ok: true, connected: false, say: 'I opened the Microsoft sign-in page in your browser. Pick your Revalis account and I\'ll take it from there.' };
+  }
   const r = await outlook.connect();
   if (!r.ok) return r;
   return { ok: true, connected: false, code: r.code, url: r.url,
-    say: `To connect Outlook, open ${r.url} on any device, type the code ${r.code}, and sign in with your Microsoft 365 account. I'll pick it up by myself.` };
+    say: `To connect Outlook, open ${r.url} on any device, type the code ${r.code}, and sign in with your Microsoft 365 account. I'll pick it up by myself. `
+      + '(If Microsoft refuses the code, say "connect Outlook" at the desk instead, then the desk passes the sign-in on.)' };
 });
 
 // For the nudges (nudges.js): the same reads, called directly.

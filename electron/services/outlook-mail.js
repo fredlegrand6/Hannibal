@@ -2,8 +2,9 @@
 // OUTLOOK MAIL — Fred's mail is Microsoft 365 (Outlook) since Dec 2026; Zoho is
 // switched off (MAIL_PROVIDER=zoho brings the old IMAP scripts back).
 //
-// Talks to Microsoft Graph with Fred's own sign-in (OAuth device code: Hannibal
-// shows a short code, Fred types it at microsoft.com/devicelogin once). No
+// Talks to Microsoft Graph with Fred's own sign-in, done once: in the browser on
+// the Mac (auth code + PKCE to http://localhost; the Revalis tenant blocks the
+// device-code flow) or, where allowed, with a device code. No
 // password is ever stored. The tokens live in ONE file, encrypted (AES-256-GCM,
 // key from .env) and readable by Fred's user only; the access token is renewed
 // by itself with the refresh token, so after that one sign-in it keeps working.
@@ -266,6 +267,55 @@ function createOutlookMail(opts = {}) {
     })();
     return { ok: true, pending: true, code: login.code, url: login.url, message: login.message, done: login.done };
   }
+  // Sign in once in the browser on this machine (authorization code + PKCE,
+  // redirect to http://localhost). Used where the tenant blocks the device-code
+  // flow (Revalis has security defaults on: AADSTS530035).
+  async function connectBrowser({ openUrl, onDone, port = 0 } = {}) {
+    if (!clientId()) return { ok: false, error: 'OUTLOOK_CLIENT_ID is not set in .env yet' };
+    const http = require('http');
+    const b64u = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const verifier = b64u(crypto.randomBytes(48));
+    const challenge = b64u(crypto.createHash('sha256').update(verifier).digest());
+    const state = b64u(crypto.randomBytes(16));
+    let finish;
+    const done = new Promise((r) => { finish = r; });
+    const server = http.createServer(async (req, res) => {
+      const u = new URL(req.url, 'http://localhost');
+      if (u.pathname !== '/') { res.writeHead(404); return res.end(); }
+      const end = (ok, text) => { res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<html><body style="font-family:-apple-system,sans-serif;padding:40px"><h2>${ok ? 'Hannibal is connected to Outlook.' : 'Not connected'}</h2><p>${escHtml(text)}</p><p>You can close this tab.</p></body></html>`); };
+      let result;
+      if (u.searchParams.get('state') !== state) { end(false, 'state mismatch'); return; }
+      if (u.searchParams.get('error')) {
+        result = { ok: false, error: `${u.searchParams.get('error')}: ${String(u.searchParams.get('error_description') || '').split('\n')[0]}` };
+      } else {
+        const r = await form(authUrl('token'), { client_id: clientId(), grant_type: 'authorization_code', code: u.searchParams.get('code') || '',
+          redirect_uri: redirect, code_verifier: verifier, scope: SCOPES });
+        if (r.status === 200 && r.j.access_token) {
+          tok = null; me = null;
+          keep(r.j);
+          let account = '';
+          try { account = (await whoAmI()).address; tok.account = account; saveTokens(tok); } catch (_) {}
+          log(`connected${account ? ' as ' + account : ''}`);
+          result = { ok: true, account };
+        } else {
+          result = { ok: false, error: `sign-in failed (${r.j.error || r.status}${r.j.error_description ? ': ' + String(r.j.error_description).split('\n')[0] : ''})` };
+        }
+      }
+      end(result.ok, result.ok ? `Signed in as ${result.account}.` : result.error);
+      server.close();
+      clearTimeout(timer);
+      if (onDone) try { onDone(result); } catch (_) {}
+      finish(result);
+    });
+    await new Promise((r, j) => { server.once('error', j); server.listen(port, '127.0.0.1', r); });
+    const redirect = `http://localhost:${server.address().port}`;
+    const timer = setTimeout(() => { server.close(); finish({ ok: false, error: 'nobody signed in within 10 minutes' }); }, 600000);
+    const url = authUrl('authorize') + '?' + new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: redirect,
+      response_mode: 'query', scope: SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account' }).toString();
+    if (openUrl) try { openUrl(url); } catch (_) {}
+    return { ok: true, pending: true, url, done };
+  }
   async function status() {
     if (!clientId()) return { ok: true, connected: false, reason: 'OUTLOOK_CLIENT_ID is not set in .env' };
     if (!loadTokens()) return { ok: true, connected: false, reason: 'not signed in yet', pending: Boolean(pendingLogin) };
@@ -378,7 +428,7 @@ function createOutlookMail(opts = {}) {
   const safe = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { return { ok: false, error: e.message } } };
   return {
     tokenFile,
-    connect, status: safe(status),
+    connect, connectBrowser, status: safe(status),
     inbox: safe(inbox), readBody: safe(readBody), triage: safe(triage), waiting: safe(waiting),
     seen: safe(seen), reply: safe(reply), write: safe(write),
   };

@@ -47,6 +47,10 @@ function fakeGraph({ tokenExpired = false } = {}) {
         if (tokenCalls === 1) return reply(400, { error: 'authorization_pending' });
         return reply(200, { access_token: 'at-1', refresh_token: 'rt-1', expires_in: 3600 });
       }
+      if (f.get('grant_type') === 'authorization_code') {
+        assert.ok(f.get('code_verifier') && f.get('redirect_uri').startsWith('http://localhost:'));
+        return reply(f.get('code') === 'good' ? 200 : 400, f.get('code') === 'good' ? { access_token: 'at-1', refresh_token: 'rt-b', expires_in: 3600 } : { error: 'invalid_grant' });
+      }
       assert.strictEqual(f.get('grant_type'), 'refresh_token');
       accessOk = 'new-at';
       return reply(200, { access_token: 'new-at', refresh_token: 'rt-2', expires_in: 3600 });
@@ -95,6 +99,25 @@ function seedToken(file, t) { fs.writeFileSync(file, seal(t, keyOf(ENV)), { mode
     assert.strictEqual(unseal(raw, keyOf(ENV)).refresh_token, 'rt-1');
     assert.throws(() => unseal(raw, keyOf({ BODY_LINK_TOKEN: 'other' })));
     assert.strictEqual((await mail.status()).connected, true);
+  });
+
+  await t('browser sign-in (auth code + PKCE, localhost): state checked, token saved encrypted', async () => {
+    const fake = fakeGraph();
+    const file = path.join(TMP, 'br', 'tok.json');
+    const mail = mailWith(fake, file);
+    let opened = '';
+    const r = await mail.connectBrowser({ openUrl: (u) => { opened = u; } });
+    const u = new URL(opened);
+    assert.ok(u.href.startsWith('https://login.microsoftonline.com/tid/oauth2/v2.0/authorize?'));
+    assert.strictEqual(u.searchParams.get('code_challenge_method'), 'S256');
+    assert.ok(u.searchParams.get('scope').includes('Mail.Send'));
+    const back = new URL(u.searchParams.get('redirect_uri'));
+    const bad = await fetch(`${back.origin}/?code=good&state=wrong`);
+    assert.strictEqual(bad.status, 400);
+    const ok = await fetch(`${back.origin}/?code=good&state=${u.searchParams.get('state')}`);
+    assert.match(await ok.text(), /connected to Outlook/);
+    assert.deepStrictEqual(await r.done, { ok: true, account: 'fred@revalis.example' });
+    assert.strictEqual(unseal(fs.readFileSync(file, 'utf8'), keyOf(ENV)).refresh_token, 'rt-b');
   });
 
   await t('expired access token is renewed by itself (refresh token), and the new one is saved', async () => {

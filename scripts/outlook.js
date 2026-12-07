@@ -2,7 +2,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 // OUTLOOK from the Terminal (the same code Hannibal uses, electron/services/outlook-mail.js).
 //
-//   node scripts/outlook.js connect   sign in once: shows a code for microsoft.com/devicelogin
+//   node scripts/outlook.js connect   sign in once in the browser (--code: device code instead, --no-open: just print the link)
 //   node scripts/outlook.js status    connected? as whom?
 //   node scripts/outlook.js read      read test: inbox + unread of the last 3 days (sender, subject, time only)
 //
@@ -30,9 +30,12 @@ const mail = createOutlookMail({ log: (...a) => console.log('  ', ...a) });
   if (cmd === 'connect') {
     const st = await mail.status();
     if (st.connected) { console.log(`Already connected as ${st.account}.`); return; }
-    const r = await mail.connect();
+    const useCode = process.argv.includes('--code');
+    const r = useCode ? await mail.connect() : await mail.connectBrowser({ openUrl: process.argv.includes('--no-open') ? null
+      : (u) => require('child_process').spawn('open', [u], { stdio: 'ignore', detached: true }).unref() });
     if (!r.ok) { console.log('Could not start the sign-in:', r.error); process.exitCode = 1; return; }
-    console.log(`\nOpen ${r.url} and type the code:  ${r.code}\nSign in with your Microsoft 365 account. Waiting ...\n`);
+    console.log(useCode ? `\nOpen ${r.url} and type the code:  ${r.code}\nSign in with your Microsoft 365 account. Waiting ...\n`
+      : `\nSign in here (opened in your browser):\n${r.url}\nWaiting ...\n`);
     const done = await r.done;
     console.log(done.ok ? `Connected${done.account ? ' as ' + done.account : ''}. Token saved (encrypted) in ${mail.tokenFile}` : `Not connected: ${done.error}`);
     if (!done.ok) process.exitCode = 1;
