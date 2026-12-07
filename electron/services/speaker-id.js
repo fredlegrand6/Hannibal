@@ -112,7 +112,10 @@ function voicedSeconds(wav) {
     rms.push(Math.sqrt(sum / FRAME));
   }
   if (!rms.length) return 0;
-  const loud = [...rms].sort((a, b) => a - b)[Math.floor(rms.length * 0.95)];
+  // The loudest part, not a 95th percentile: one "ja" can be under 5% of a 14 s
+  // gate clip, and then the 95th percentile is room sound (Codex, PR #90).
+  const sorted = [...rms].sort((a, b) => a - b);
+  const loud = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.995))];
   const bar = Math.max(MIN_VOICE_RMS, loud * 0.25);
   return rms.filter((r) => r >= bar).length * FRAME / 16000;
 }

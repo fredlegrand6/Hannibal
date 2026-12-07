@@ -32,6 +32,13 @@ t('a long clip with one short word of voice in it is not a sure other voice (7 D
   for (let i = 0; i < 10 * 16000; i++) b.writeInt16LE((i % 2 ? 1 : -1) * (i > 5 * 16000 && i < 5.6 * 16000 ? 4000 : 150), 44 + i * 2);
   const v = voicedSeconds(b);
   assert.ok(v > 0.5 && v < 0.7, v);
+  // A word under 5% of the clip (0.4 s / 0.2 s in 10 s) still sets the loudness reference.
+  for (const word of [0.4, 0.2]) {
+    const c = Buffer.alloc(44 + 10 * 32000);
+    for (let i = 0; i < 10 * 16000; i++) c.writeInt16LE((i % 2 ? 1 : -1) * (i > 5 * 16000 && i < (5 + word) * 16000 ? 4000 : 150), 44 + i * 2);
+    const w = voicedSeconds(c);
+    assert.ok(w > word - 0.1 && w < word + 0.1, `${word} s word → ${w}`);
+  }
   b[44] = 9;   // someone else, by the fake model
   const s = make();
   s.enrolStart(); for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2)); s.enrolFinish();
