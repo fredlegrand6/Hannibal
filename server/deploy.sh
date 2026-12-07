@@ -36,6 +36,10 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/app/seed"
 tar cf - package.json package-lock.json server electron/services | tar xf - -C "$STAGE/app"
 for f in memory-facts.json reminders.json; do [ -f "data/$f" ] && cp "data/$f" "$STAGE/app/seed/"; done
+# Outlook sign-in (encrypted, made by "connect Outlook" at the desk): the server
+# gets a copy the first time, so Fred signs in only once.
+OT="${OUTLOOK_TOKEN_FILE:-$HOME/Library/Application Support/Hannibal/outlook-token.json}"
+[ -f "$OT" ] && cp "$OT" "$STAGE/app/seed/outlook-token.json" && chmod 600 "$STAGE/app/seed/outlook-token.json"
 # The server's own .env: the Mac's, with the server's short name turned into its IP
 # and Telegram on (the Mac switch below is for the Mac only).
 grep -v '^HANNIBAL_SERVER_TELEGRAM=' .env | sed 's#//gex131-1:#//100.99.70.113:#g' > "$STAGE/app/.env"

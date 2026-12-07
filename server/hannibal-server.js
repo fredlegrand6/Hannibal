@@ -63,7 +63,8 @@ const claudeBrain = require(path.join(SERVICES, 'claude-brain'));
 const claudeTools = require(path.join(SERVICES, 'claude-tools'));
 
 // Reminders linked to calendar events: set below (linkedReminders), read lazily.
-const info = registerInfo(ipc, { python: CFG.python, searxngUrl: CFG.searxngUrl, metricsLocal: true, reminders: () => linkedReminders });
+const info = registerInfo(ipc, { python: CFG.python, searxngUrl: CFG.searxngUrl, metricsLocal: true, reminders: () => linkedReminders,
+  outlookTokenFile: process.env.OUTLOOK_TOKEN_FILE || path.join(CFG.dataDir, 'outlook-token.json') });
 // Past times, clashes, which calendar/event, reminders, repeats: sorted out
 // before Fred is asked (services/calendar-assist.js).
 claudeTools.setPreflight(info.calendarPreflight, 'calendar');

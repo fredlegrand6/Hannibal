@@ -3,9 +3,10 @@
 # hannibal-server container. Uses sudo for docker only if needed.
 set -e
 cd ~/hannibal-server
-for f in memory-facts.json reminders.json; do
-  if [ -f "seed/$f" ] && [ ! -f "data/$f" ]; then cp "seed/$f" "data/$f"; echo "     brought over your $f"; fi
+for f in memory-facts.json reminders.json outlook-token.json; do
+  if [ -f "seed/$f" ] && [ ! -f "data/$f" ]; then cp "seed/$f" "data/$f"; chmod 600 "data/$f"; echo "     brought over your $f"; fi
 done
+rm -f seed/outlook-token.json
 # Fallback link (plain http, works without the https step below).
 echo "http://100.99.70.113:8791" > data/phone-url.txt
 D=docker; $D ps >/dev/null 2>&1 || D="sudo docker"
