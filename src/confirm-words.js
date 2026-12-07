@@ -16,6 +16,8 @@
     'yes please', 'please', 'yes', 'yeah', 'yep', 'yup', 'yah', 'ya', 'yes sir', 'sure', 'ok', 'okay', 'o\\.?k\\.?', 'alright', 'all right',
     'do it', 'send it', 'send that', 'send', 'book it', 'book that', 'booked', 'book', 'delete it please', 'delete it', 'delete that', 'deleted', 'delete',
     'remove it', 'move it', 'move that', 'moved', 'move', 'go ahead', 'go for it', 'go', 'confirm', 'confirmed', 'approve', 'approved',
+    // how Whisper writes a quick "book it" (7 Dec: "Bucket, please.")
+    'bucket', 'book at', 'booking',
     'affirmative', 'absolutely', 'of course', 'certainly', 'correct', "that's right", 'exactly', 'uh-huh', 'mm-hmm', 'yes do it',
     // Dutch
     'ja hoor', 'jazeker', 'ja', 'jah', 'jawel', 'zeker', 'doe maar', 'graag', 'prima', 'oké', 'okee', 'is goed', 'goed', 'prima zo',
@@ -45,6 +47,9 @@
   const YES_HEAD = new RegExp(`^(${alt(YES)})(?=\\s|$)`, 'i');
   const YES_TAIL = new RegExp(`^(${alt([...YES, ...FILLER])})(?=\\s|$)`, 'i');
 
+  // "Hey Hannibal" / "Hannibal" (and how Whisper spells his name) anywhere in the answer.
+  const ADDRESS = /(?:^|\s)(?:(?:hey|hi|hello|hé|hoi|dag)\s+)?(?:hannibal|hanibal|hannabal|hannable|annibal|annable|hannibals)(?=\s|$)/gi;
+
   // What Whisper writes for a silent or noisy clip. That is nobody answering,
   // so it is treated as silence (ask again), never as a no.
   const NOISE = /^(?:\[.*\]|\(.*\)|♪+|you|bye|thank you|thanks|thank you for watching|thanks for watching|please subscribe|subtitles? by.*|.*amara\.org.*|this is a production of.*|.*wgbh.*|ondertiteling.*|ondertiteld door.*|sous-titres?.*|sous-titrage.*|subtítulos.*|subtitulado.*|merci d'avoir regardé.*|bedankt voor het kijken.*|gracias por ver.*)$/i;
@@ -59,6 +64,10 @@
     t = t.replace(/[,.!?;:¡¿]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!t) return 'silence';
     t = t.replace(/^((uh|um|uhm|eh|ehm|oh|ah|euh|hmm)\s+)+/, '');
+    // Calling him by name is not part of the answer: "Hannibal, yes",
+    // "yes, book it. Hey Hannibal, yes, book it" (7 Dec, both heard as unclear).
+    t = t.replace(ADDRESS, ' ').replace(/\s+/g, ' ').trim();
+    if (!t) return 'silence';               // only his name: ask again
     if (YES_ONE.test(t)) return 'yes';
     if (NO_ONE.test(t)) return 'no';
     // A no at the start wins ("no, don't send it", "nee, laat maar").

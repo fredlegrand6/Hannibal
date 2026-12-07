@@ -15,7 +15,8 @@ const t = (name, fn) => pending.push([name, fn]);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-who-'));
 // A fake "voice": byte 44 of the wav says whose voice it is; the clip length is real.
 const voice = (who) => { const v = new Array(192).fill(0); v[who] = 1; v[(who + 7) % 192] = 0.3; return v; };
-const wav = (who, seconds) => { const b = Buffer.alloc(44 + Math.round((seconds + 0.7) * 32000)); b[44] = who; return b; };
+// The audio is a loud tone throughout (all of it "voice"); byte 44 is then set to the speaker.
+const wav = (who, seconds) => { const b = Buffer.alloc(44 + Math.round((seconds + 0.7) * 32000)); for (let i = 44; i + 1 < b.length; i += 2) b.writeInt16LE((i / 2) % 2 ? 3000 : -3000, i); b[44] = who; return b; };
 const fakeEmbed = async (w) => {
   const who = w[44];
   if (who === 0) return voice(0);                                         // Fred
@@ -23,6 +24,28 @@ const fakeEmbed = async (w) => {
   return voice(who);                                                      // someone else
 };
 const make = (over = {}) => createSpeakerId({ embed: fakeEmbed, printFile: path.join(tmp, `print-${Math.random()}.json`), logFile: path.join(tmp, `who-${Math.random()}.log`), log: () => {}, ...over });
+
+t('a long clip with one short word of voice in it is not a sure other voice (7 Dec gate "Yes.")', async () => {
+  const { voicedSeconds } = require('./speaker-id');
+  // 10 s of quiet room sound with 0.6 s of loud voice in the middle.
+  const b = Buffer.alloc(44 + 10 * 32000);
+  for (let i = 0; i < 10 * 16000; i++) b.writeInt16LE((i % 2 ? 1 : -1) * (i > 5 * 16000 && i < 5.6 * 16000 ? 4000 : 150), 44 + i * 2);
+  const v = voicedSeconds(b);
+  assert.ok(v > 0.5 && v < 0.7, v);
+  // A word under 5% of the clip (0.4 s / 0.2 s in 10 s) still sets the loudness reference.
+  for (const word of [0.4, 0.2]) {
+    const c = Buffer.alloc(44 + 10 * 32000);
+    for (let i = 0; i < 10 * 16000; i++) c.writeInt16LE((i % 2 ? 1 : -1) * (i > 5 * 16000 && i < (5 + word) * 16000 ? 4000 : 150), 44 + i * 2);
+    const w = voicedSeconds(c);
+    assert.ok(w > word - 0.1 && w < word + 0.1, `${word} s word → ${w}`);
+  }
+  b[44] = 9;   // someone else, by the fake model
+  const s = make();
+  s.enrolStart(); for (let i = 0; i < 5; i++) await s.enrolAdd(wav(0, 2)); s.enrolFinish();
+  const r = await s.tag(b);
+  assert.strictEqual(r.tag, 'unknown', JSON.stringify(r));
+  assert.strictEqual((await s.tag(wav(9, 3))).tag, 'other', 'real long talk by someone else is still other');
+});
 
 t('similarity → fred / other / unknown with a score', () => {
   assert.deepStrictEqual(classify(0.56).tag, 'fred');

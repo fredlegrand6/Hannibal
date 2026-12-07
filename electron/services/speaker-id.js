@@ -95,6 +95,31 @@ function speechSeconds(wav) {
   return Math.max(0, (bytes - 44) / 32000 - PAD_SECONDS);
 }
 
+// Seconds in the clip that really carry a voice: 20 ms frames at least a
+// quarter as loud as the loudest part (and not near-silent). The yes/no gate
+// records from the moment it starts listening, so a one-word "Yes." came in as a
+// 10 s clip of mostly room sound, scored sim 0.06 and was thrown away as
+// "another voice" (7 Dec, "book it?"). Only used to doubt an "other" tag.
+const FRAME = 320;            // 20 ms at 16 kHz
+const MIN_VOICE_RMS = 100;
+function voicedSeconds(wav) {
+  if (!Buffer.isBuffer(wav) || wav.length < 44 + FRAME * 2) return 0;
+  const n = Math.floor((wav.length - 44) / 2);
+  const rms = [];
+  for (let f = 0; f + FRAME <= n; f += FRAME) {
+    let sum = 0;
+    for (let i = f; i < f + FRAME; i++) { const x = wav.readInt16LE(44 + i * 2); sum += x * x; }
+    rms.push(Math.sqrt(sum / FRAME));
+  }
+  if (!rms.length) return 0;
+  // The loudest part, not a 95th percentile: one "ja" can be under 5% of a 14 s
+  // gate clip, and then the 95th percentile is room sound (Codex, PR #90).
+  const sorted = [...rms].sort((a, b) => a - b);
+  const loud = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.995))];
+  const bar = Math.max(MIN_VOICE_RMS, loud * 0.25);
+  return rms.filter((r) => r >= bar).length * FRAME / 16000;
+}
+
 // Similarity with Fred's voice → the tag, and how sure (0..1).
 // Measured on Fred's Mac 2026-11-22: Fred vs Fred ≈ 0.56 (two single clips; a
 // clip against the averaged voiceprint scores higher), other voices ≈ -0.08 …
@@ -220,6 +245,12 @@ function createSpeakerId({
     // "Good." came back as sim 0.13-0.22 and were ignored as another voice
     // (2 Dec). Under SURE_OTHER_SECONDS an "other" is only "not sure".
     if (c.tag === 'other' && secs < SURE_OTHER_SECONDS) return { tag: 'unknown', score: 0, why: 'short, not sure', sim: round2(sim), seconds: round2(secs) };
+    // A long clip with only a word or two of voice in it (the yes/no gate's
+    // recording) is just as unsure.
+    if (c.tag === 'other') {
+      const voiced = voicedSeconds(wav);
+      if (voiced < SURE_OTHER_SECONDS) return { tag: 'unknown', score: 0, why: 'little voice in clip, not sure', sim: round2(sim), seconds: round2(secs), voiced: round2(voiced) };
+    }
     // seconds: guest mode only believes an "other" tag on enough speech (src/ears.js)
     return { ...c, sim: round2(sim), seconds: round2(secs) };
   }
@@ -351,4 +382,4 @@ function createSpeakerId({
   return { status, tag, enrolStart, enrolAdd, enrolFinish, enrolCancel, forget, record, recent, printFile, logFile };
 }
 
-module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, chunks, THRESHOLDS, TALK_SECONDS, CHUNK_SECONDS, ENROL_SENTENCES, MIN_TAG_SECONDS, SURE_OTHER_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };
+module.exports = { createSpeakerId, createPythonEmbedder, classify, cosine, mean, speechSeconds, voicedSeconds, chunks, THRESHOLDS, TALK_SECONDS, CHUNK_SECONDS, ENROL_SENTENCES, MIN_TAG_SECONDS, SURE_OTHER_SECONDS, MIN_ENROL_SECONDS, MIN_ENROL_SAMPLES, MAX_SAMPLES };
