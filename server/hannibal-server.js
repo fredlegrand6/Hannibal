@@ -216,6 +216,38 @@ ipc.handle('voice:dropouts', async (_e, hours) => {
   catch (_) { return { ...here, summary: `${here.summary} (The Mac's own log wasn't reachable.)` }; }
 });
 
+// ── nightly reflection (services/reflection.js): Hannibal thinks, read-only ──
+// At HANNIBAL_REFLECT_TIME (03:00 Fred's time) once HANNIBAL_REFLECT=1, and on
+// "reflect now". No tools in that call: it can only write text back.
+const { createReflector, makeGatherer, briefNote } = require(path.join(SERVICES, 'reflection'));
+const reflector = createReflector({
+  dir: path.join(CFG.dataDir, 'reflections'),
+  tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz(),
+  think: (system, user) => claudeBrain.reflectDeep(system, user),
+  memory,
+  gather: makeGatherer({
+    journal, threads, facts,
+    calendar: (days) => info.calendar(days),
+    reminders: {
+      // Both lists (here + the desk's when the Mac is linked).
+      recent: (h) => registry['reminders:recent'](null, h),
+      upcoming: () => registry['reminders:upcoming'](null),
+      deskNote: () => (hub && hub.linked() ? '' : 'reminders set at the desk (the Mac is asleep, its list was not reachable)'),
+    },
+    mail: { triage: (d, n) => info.outlook.triage(d, n), waiting: (h, d) => info.waitingMail(h, d) },
+    tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz(),
+  }),
+});
+const reflectNow = async () => {
+  const r = await reflector.run({ reason: 'asked' });
+  if (!r.ok) return r;
+  const x = reflector.latest();
+  return { ...x, note: 'Fresh reflection. Give Fred the headline and the top one or two items in plain words, then ask the first open question.' };
+};
+ipc.handle('reflections:latest', (_e, day) => reflector.latest({ day }));
+ipc.handle('reflections:run', () => reflectNow());
+ipc.handle('reflections:dismiss', (_e, item, wrong, why) => reflector.dismiss({ item, wrong: wrong === true || wrong === 'true', why }));
+
 // Only offer Claude the tools whose handlers exist: the server's own, plus the
 // Mac's while it is linked.
 const LOCAL_CHANNELS = Object.keys(registry);
@@ -373,7 +405,7 @@ const brief = createBriefScheduler({
       const r = await claudeBrain.chat({
         system: PERSONA,
         context: [serverContext(), PHONE_CONTEXT, 'This brief is sent to his phone as text and a voice note.'].join('\n\n'),
-        user: job.prompt,
+        user: job.prompt + briefNote(reflector.forBrief()),
       }, null, { runTool: (name, input) => runTool(name, input, { confirmer: async () => false }) });  // read-only: any write is declined
       if (r && r.ok && r.text) {
         await tellFred(`☀️ Morning brief\n\n${r.text}`, { voice: true });
@@ -452,6 +484,12 @@ if (process.env.BODY_LINK_TOKEN) {
         'spots.find': ({ query } = {}) => findSpots(query),
         'spots.forget': ({ query } = {}) => spots.forget(query),
         'meetings.find': ({ query } = {}) => meetings.find(query),
+        // Reflections live here; the desk asks for them (and its brief uses them).
+        'reflections.latest': ({ day } = {}) => reflector.latest({ day }),
+        'reflections.run': () => reflectNow(),
+        'reflections.dismiss': ({ item, wrong, why } = {}) => reflector.dismiss({ item, wrong: wrong === true, why }),
+        'reflections.brief': () => ({ note: briefNote(reflector.forBrief()) }),
+        'reflections.nudges': () => ({ nudges: reflector.nudgeCandidates({ recentTexts: recentTalk() }) }),
         'meetings.retry': ({ query } = {}) => meetings.retry(query),
         'nav.eta': ({ destination } = {}) => nav.eta(destination),
         'reminders.cancelId': ({ id } = {}) => reminders.cancel(String(id || '')),
@@ -511,12 +549,15 @@ function sendPhoneLinkOnce() {
 // as a short text. While the Mac is linked the desk speaks them instead; the
 // two share which ones were already said (nudge.said / nudge.sync).
 const { createNudger, knownPeople } = require(path.join(SERVICES, 'nudges'));
+// What Fred talked about since last night's reflection (for "the pattern repeats").
+const recentTalk = () => { const since = (reflector.state.lastRun || 0); return journal.all().filter((e) => Date.parse(e.end || e.start) > since).map((e) => `${e.title} ${e.summary}`); };
 const nudger = createNudger({
   statePath: path.join(CFG.dataDir, 'nudges.json'),
   getEvents: () => info.calendar(8),
   getMail: () => info.waitingMail(48, 7),
   isKnown: (m) => knownPeople(facts.all().map((f) => f.text).join('\n'))(m),
   skip: (n) => threads.isClosedTopic(n.text),
+  extra: () => reflector.nudgeCandidates({ recentTexts: recentTalk() }),
   deliver: async (n) => {
     if (hub && hub.linked()) return false;          // the desk has it
     try { await tellFred(`👋 ${n.text}`); return true; } catch (_) { return false; }
@@ -531,6 +572,7 @@ const timers = [
   setTimeout(() => brief.tick(), 30000),
   setInterval(() => brief.tick(), 60000),
   setInterval(fireReminders, 30000),
+  setInterval(() => reflector.tick(), 60000),
 ];
 // Every 5 minutes. Until Outlook is signed in a run just changes nothing.
 if (info.calendarSync && process.env.HANNIBAL_CAL_SYNC_AUTO !== '0') {

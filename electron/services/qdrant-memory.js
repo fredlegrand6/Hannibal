@@ -195,7 +195,19 @@ function createQdrantMemory({
     return fixed;
   }
 
-  return { recall, search, store, embed, repairCutReplies };
+  // Remove the points whose payload `key` equals `value` (a dropped reflection item).
+  async function forget({ key, value } = {}) {
+    if (!key || value == null) return false;
+    try {
+      await fetchImpl(`${base}/collections/${COLLECTION}/points/delete`, {
+        method: 'POST', headers: qHeaders, signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({ filter: { must: [{ key: String(key), match: { value } }] } }),
+      });
+      return true;
+    } catch (e) { log('forget failed:', e.message); return false; }
+  }
+
+  return { recall, search, store, embed, repairCutReplies, forget };
 }
 
 // memory:store / memory:search for the renderer (the desk voice loop).

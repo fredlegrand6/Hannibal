@@ -161,6 +161,21 @@ async function summarizeForJournal(transcriptText, instructions) {
   try { meter.record(msg.model || m, fromApiUsage(msg.usage)); } catch (_) {}
   return (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
+// The nightly reflection (reflection.js): one deep call, NO tools, so it can
+// only think and write text back. Opus by default (HANNIBAL_REFLECT_MODEL),
+// effort HANNIBAL_REFLECT_EFFORT (default high). Counted in the token meter.
+async function reflectDeep(system, user) {
+  const m = process.env.HANNIBAL_REFLECT_MODEL || model();
+  const msg = await getClient().beta.messages.create({
+    model: m,
+    max_tokens: Number(process.env.HANNIBAL_REFLECT_MAX_TOKENS) || 16000,
+    output_config: { effort: process.env.HANNIBAL_REFLECT_EFFORT || 'high' },
+    system,
+    messages: [{ role: 'user', content: user }],
+  });
+  try { meter.record(msg.model || m, fromApiUsage(msg.usage)); } catch (_) {}
+  return { text: (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), model: msg.model || m, usage: msg.usage };
+}
 function setJournal(j, { liveFile, whereName } = {}) {
   journal = j || null;
   livePath = liveFile || null;
@@ -595,6 +610,6 @@ function registerClaudeBrain(ipcMain, opts = {}) {
 }
 
 module.exports = { nowStamp, doneLine, registerClaudeBrain, chat, interrupt, noteEvent, enabled, model, toolsEnabled: () => !!runToolImpl && claudeTools.enabled(),
-  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, closeEpisode,
+  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, reflectDeep, closeEpisode,
   setMeter: (m) => { meter = m || createTokenMeter(); }, getMeter: () => meter,
   _setClient: (c) => { client = c; }, _setFactStore: (f) => { factStore = () => f; }, _history: () => history, _shortNote: shortNote };

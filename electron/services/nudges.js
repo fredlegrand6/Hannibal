@@ -6,7 +6,9 @@
 //   • a trip coming up (a flight, Ibiza...): once a few days ahead, once the
 //     day before;
 //   • mail from a real person, sent to Fred directly, unanswered for 2+ days
-//     (no reply flag and nothing in Sent to that address since).
+//     (no reply flag and nothing in Sent to that address since);
+//   • (extra) something from last night's reflection: a deadline it flagged is
+//     under 6 hours away, or a pattern it noticed came up again today.
 // The most urgent one becomes a short prompt that Claude says in its own
 // words, offering the next step ("want me to draft a reply?"). Nudges are
 // read-only: replying or booking still goes through Fred's yes.
@@ -124,7 +126,7 @@ function createZoneWatcher({ sample, windowSamples = 10 } = {}) {
 }
 
 function createNudger({ getEvents, getMail, deliver, statePath, now = () => new Date(), env = process.env, onSaid = null, everyMs = 20 * MIN,
-  isKnown = () => false, zone = () => ({ zone: false }), quietText = null, skip = null } = {}) {
+  isKnown = () => false, zone = () => ({ zone: false }), quietText = null, skip = null, extra = null } = {}) {
   const file = statePath || path.join(__dirname, '..', '..', 'data', 'nudges.json');
   let state = { said: {}, days: {} };
   try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); state = { said: j.said || {}, days: j.days || {} }; } catch (_) {}
@@ -162,8 +164,16 @@ function createNudger({ getEvents, getMail, deliver, statePath, now = () => new 
         Promise.resolve().then(getEvents).catch(() => null),
         Promise.resolve().then(getMail).catch(() => null),
       ]);
-      const list = findNudges({ events: (ev && ev.events) || [], mail: (ml && ml.messages) || [], now: d.getTime(),
+      let list = findNudges({ events: (ev && ev.events) || [], mail: (ml && ml.messages) || [], now: d.getTime(),
         said: new Set(Object.keys(state.said)), isKnown });
+      // Last night's reflection (reflection.js): a deadline it flagged is near,
+      // or a pattern it noticed came up again. Same quiet rules and daily cap.
+      if (extra) {
+        let more = [];
+        try { more = (await extra()) || []; } catch (_) { more = []; }
+        const said = new Set(Object.keys(state.said));
+        list = [...list, ...more.filter((n) => n && n.key && n.prompt && !said.has(n.key))].sort((a, b) => a.rank - b.rank);
+      }
       // Never about a thread Fred finished or dropped (threads.js).
       let n = null;
       for (const c of list) {
