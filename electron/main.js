@@ -645,6 +645,11 @@ ipcMain.handle('voice:config', () => ({
   guestCamera: CONFIG.guestCamera,
   // A line without "Hannibal" counts as a reply only this soon after his question.
   replyWindowMs: Number(process.env.HANNIBAL_REPLY_WINDOW_S || 15) * 1000,
+  // Voice bands (src/addressee.js, 9 Dec): under HANNIBAL_SPEAKER_LOW = not Fred,
+  // up to HANNIBAL_SPEAKER_FRED = in between (short answers only). HANNIBAL_VOICE_RULE=0 = off.
+  voiceRule: process.env.HANNIBAL_VOICE_RULE !== '0',
+  voiceLow: Number(process.env.HANNIBAL_SPEAKER_LOW) || 0.2,
+  voiceFred: Number(process.env.HANNIBAL_SPEAKER_FRED) || 0.45,
   nudgeIdleMs: (Number(process.env.HANNIBAL_NUDGE_IDLE_S) || 25) * 1000,   // quiet gap before a nudge
   bargeIn: process.env.HANNIBAL_BARGE_IN !== '0',   // talk over him to cut him off
   bargeMinBar: Number(process.env.HANNIBAL_BARGE_BAR) || 0,   // mic level that counts as Fred talking (default 0.006)

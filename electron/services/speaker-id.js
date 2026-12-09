@@ -349,6 +349,8 @@ function createSpeakerId({
     if (d.guestMode != null) e.guestMode = !!d.guestMode;
     if (d.speakerWhy) e.speakerWhy = clean(d.speakerWhy, 30);
     if (d.heardAs) e.heardAs = clean(d.heardAs, 20);
+    if (d.voiceRule) e.voiceRule = clean(d.voiceRule, 160);   // why kept / dropped under the voice bands (9 Dec)
+    if (d.voiceBand) e.voiceBand = clean(d.voiceBand, 12);
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
       fs.appendFileSync(logFile, JSON.stringify(e) + '\n');
@@ -372,6 +374,7 @@ function createSpeakerId({
     let summary = items.length
       ? `Last ${items.length} lines: ${by('speaker', 'fred')} Fred, ${by('speaker', 'other')} someone else, ${by('speaker', 'unknown')} not sure; `
         + `answered ${by('action', 'answer') + by('action', 'brief')}, stayed quiet on ${by('action', 'silent')}, dropped ${by('action', 'drop')} (other language or background noise)`
+        + `${items.some((x) => x.voiceBand === 'low') ? `; ${by('voiceBand', 'low')} not his voice (under 0.20)` : ''}`
         + `${items.some((x) => x.guestMode) ? `; guest mode was on for ${items.filter((x) => x.guestMode).length}` : ''}.`
       : 'No lines tagged yet.';
     if (!print) summary += " Fred's voice is NOT learned yet, so every line is \"not sure\": say \"Hannibal, learn my voice\".";

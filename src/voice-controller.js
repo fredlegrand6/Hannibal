@@ -906,6 +906,10 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       othersInFrame: roomOthers,
       guestMode: inGuest,
       confidence,
+      // Voice bands (9 Dec): below voiceLow = not Fred, up to voiceFred = in between.
+      voiceRule: cfg.voiceRule !== false,
+      voiceLow: cfg.voiceLow,
+      voiceFred: cfg.voiceFred,
     });
     // The wake word lets ONE line through, not a whole conversation: the first
     // answered line uses it up, also when that line had his name in it.
@@ -932,7 +936,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // score, addressed score, language, guest mode, and why it was answered or not.
   function recordWho(text, d, spk, confidence) {
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang) }) })
+      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand }) })
       .catch(() => {});
   }
   async function refreshSpeakerStatus() {
@@ -3780,6 +3784,27 @@ RULES:
   // normal listening loop's shared state.
   let confirmCancel = null;
 
+  // Sure-voice rule for the yes (9 Dec, Fred): an action started from a line in
+  // the low / in-between voice band (turnWho.needsSureYes) is confirmed only by
+  // his sure voice (fred tag) or a yes with his name in it. Otherwise the yes
+  // counts as today (Fred chose: keep the gate as it is, log the voice).
+  let gateNeedsSure = false, gateNeedsName = false;
+  function sureYes(text, spk) {
+    if (!gateNeedsSure || cfg.voiceRule === false) return true;
+    if (spk && spk.tag === 'fred') return true;
+    return !!(window.NameGate && window.NameGate.mentionsName(text));
+  }
+  // Every gate yes/no goes into who-said.log with its voice score (voice.who),
+  // so the gate can be tightened later with real numbers.
+  function logGateVoice(text, verdict, spk) {
+    const sim = spk && spk.sim != null ? spk.sim : null;
+    fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, speaker: (spk && spk.tag) || 'unknown', speakerScore: Number(spk && spk.score) || 0, sim, speakerWhy: spk && spk.why,
+        addressed: 'yes', addressedScore: 0, action: 'gate', why: `yes/no step: ${verdict}`, reason: `gate ${verdict}${gateNeedsSure ? ' (needed his sure voice)' : ''}`,
+        voiceRule: `gate ${verdict}: voice ${(spk && spk.tag) || 'unknown'}${sim != null ? ` (${sim})` : ''}${gateNeedsSure ? ', sure voice or name required' : ''}` }) })
+      .catch(() => {});
+  }
+
   // Listen for the yes/no on the open mic by TRANSCRIBING as we go, not by
   // loudness: with music or people in the room the loudness check fired at
   // once on the room, cut the clip before Fred spoke ("Music", ""), and his
@@ -3809,8 +3834,12 @@ RULES:
       // Only while guest mode is on can another voice not answer for Fred: a
       // 4 s clip with music in it tags "other" even with his "yes" inside.
       const otherVoice = guestOn() && spk && spk.tag === 'other';
-      const verdict = text && !otherVoice ? classifyConfirmation(text) : 'silence';
-      if (text) console.warn(`[gate] hearing ${JSON.stringify(text)} → ${otherVoice ? 'another voice (guest mode)' : verdict}`);
+      let verdict = text && !otherVoice ? classifyConfirmation(text) : 'silence';
+      // The line that started this action was not clearly Fred's voice (9 Dec):
+      // then the yes must be his sure voice, or carry his name ("Hannibal, yes").
+      if (verdict === 'yes' && !sureYes(text, spk)) { verdict = 'unclear'; gateNeedsName = true; }
+      if (text) console.warn(`[gate] hearing ${JSON.stringify(text)} → ${otherVoice ? 'another voice (guest mode)' : verdict}${spk && spk.sim != null ? ` (voice ${spk.tag} ${spk.sim})` : ''}`);
+      if (verdict === 'yes' || verdict === 'no') logGateVoice(text, verdict, spk);
       if (verdict === 'yes' || verdict === 'no') { best = text; why = verdict; break; }
       if (verdict === 'unclear') best = text;
       if (performance.now() - t0 > windowMs) break;
@@ -3884,7 +3913,11 @@ RULES:
             console.warn('[gate] answer was not Fred\'s voice, ignored:', JSON.stringify(j.transcript || ''), JSON.stringify(j.speaker));
             resolve(''); return;
           }
-          resolve(fixTranscript(((j && j.transcript) || '').trim()));
+          const said = fixTranscript(((j && j.transcript) || '').trim());
+          const v = said ? classifyConfirmation(said) : 'silence';
+          if (v === 'yes' && !sureYes(said, j && j.speaker)) { gateNeedsName = true; resolve(''); return; }
+          if (v === 'yes' || v === 'no') logGateVoice(said, v, j && j.speaker);
+          resolve(said);
         } catch (e) { console.warn('[gate] transcribe failed', e); resolve(null); }
       };
       const stop = () => {
@@ -3935,6 +3968,8 @@ RULES:
     if (req.expiresAt && Date.now() > req.expiresAt) { console.warn(`[gate] "${req.summary}" expired in the queue, not asked`); return; }
     if (confirmInFlight) { console.warn('[gate] overlapping request refused'); try { window.hannibal.agentConfirmResponse(req.id, { approved: false, answer: 'unheard' }); } catch (_) {} return; }
     confirmInFlight = true;   // from here, the normal voice loop is fully suspended
+    gateNeedsSure = !!(turnWho && turnWho.needsSureYes); gateNeedsName = false;
+    if (gateNeedsSure) console.warn(`[gate] this action came from a line that was not clearly Fred's voice (${turnWho.voiceRule}): his sure voice or "Hannibal, yes" needed`);
     // Seize the mic: stop any in-progress normal capture so its recorder can't
     // also grab the spoken answer. finishListening() no-ops while confirmInFlight,
     // so this won't transcribe, route to chat, or change the phase.
@@ -3980,7 +4015,8 @@ RULES:
         if (attempt >= 1) {
           if (attempt === 1) { try { gateUI && gateUI.reveal(); } catch (_) {} }   // voice missed → show the button backup
           emitModel('system');
-          try { await speakLine(attempt === 1 ? "I didn't catch that. Yes or no?" : 'Sorry, once more: yes or no?'); } catch (_) {}
+          const askName = gateNeedsName && gateNeedsSure;
+          try { await speakLine(askName ? "I'm not sure that was you, Fred. Say 'Hannibal, yes'." : attempt === 1 ? "I didn't catch that. Yes or no?" : 'Sorry, once more: yes or no?'); } catch (_) {}
         }
         // Free the Mac's mic first: while Apple's echo cancelling still holds it,
         // our own recorder hears silence, and Fred's quick "yes" right after the
