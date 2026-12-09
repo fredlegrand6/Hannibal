@@ -151,7 +151,7 @@ function calibrate(raw, input, { dayId }) {
     // A guess about Fred is only ever a question, never a statement or a fact.
     if (aboutFred && basis !== 'observed') {
       kind = 'question';
-      if (!/\?\s*$/.test(text)) text = `${text.replace(/[.!]+$/, '')}. Is that right?`;
+      if (!/\?/.test(text)) text = `${text.replace(/[.!]+$/, '')}. Is that right?`;
     }
     const watch = it.watch && typeof it.watch === 'object' ? {
       ...(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(String(it.watch.until || '').trim()) ? { until: String(it.watch.until).trim().replace(' ', 'T') } : {}),
