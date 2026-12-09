@@ -166,13 +166,14 @@ async function summarizeForJournal(transcriptText, instructions) {
 // effort HANNIBAL_REFLECT_EFFORT (default high). Counted in the token meter.
 async function reflectDeep(system, user) {
   const m = process.env.HANNIBAL_REFLECT_MODEL || model();
-  const msg = await getClient().beta.messages.create({
+  // Streamed, with its own 10-minute limit: deep thinking takes longer than a chat turn.
+  const msg = await getClient().beta.messages.stream({
     model: m,
     max_tokens: Number(process.env.HANNIBAL_REFLECT_MAX_TOKENS) || 16000,
     output_config: { effort: process.env.HANNIBAL_REFLECT_EFFORT || 'high' },
     system,
     messages: [{ role: 'user', content: user }],
-  });
+  }, { timeout: 10 * 60_000 }).finalMessage();
   try { meter.record(msg.model || m, fromApiUsage(msg.usage)); } catch (_) {}
   return { text: (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), model: msg.model || m, usage: msg.usage };
 }
