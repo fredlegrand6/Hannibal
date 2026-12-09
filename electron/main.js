@@ -575,7 +575,10 @@ const linkedReminders = proactive && proactive.reminders ? createLinkedReminders
     retime: (id, ts) => bodyLink.request('reminders.retime', { id, ts }),
   },
 }) : null;
-const info = registerInfo(ipcMain, { python: CONFIG.pythonTTS, searxngUrl: CONFIG.searxngUrl, reminders: linkedReminders });
+// onCalendarChange: after Hannibal books/moves/deletes at the desk, the server
+// syncs Outlook right away (the sync itself only runs there).
+const info = registerInfo(ipcMain, { python: CONFIG.pythonTTS, searxngUrl: CONFIG.searxngUrl, reminders: linkedReminders,
+  onCalendarChange: () => viaServer('calendar.sync', { fresh: true }) });
 claudeTools.setPreflight(info.calendarPreflight, 'calendar');
 
 // NUDGES (services/nudges.js): Hannibal brings things up himself (a meeting

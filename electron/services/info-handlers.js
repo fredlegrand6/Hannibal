@@ -27,6 +27,29 @@ function registerInfo(ipcMain, opts = {}) {
   // Handlers the calendar sync also calls directly (registered as usual).
   const handlers = {};
   const reg = (channel, fn) => { handlers[channel] = fn; ipcMain.handle(channel, fn); };
+  // After Hannibal books, moves or deletes an event (checked in iCloud), the
+  // Outlook copy follows straight away instead of at the next 5-minute sync
+  // (9 Dec: a deleted appointment still showed in Outlook for 5 minutes).
+  // Where the sync lives (the server) it runs here; the desk asks the server
+  // (opts.onCalendarChange). Changes the sync makes itself never trigger this.
+  let syncTimer = null;
+  const syncSoon = () => {
+    if (calendarSync && calendarSync.busy()) return;          // the sync's own change
+    if (!calendarSync && typeof opts.onCalendarChange !== 'function') return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      Promise.resolve(calendarSync ? calendarSync.run({ fresh: true }) : opts.onCalendarChange())
+        .then((r) => { if (r && r.ok === false) console.log(`[calendar] Outlook copy not updated yet: ${r.error || 'sync failed'} (the 5-minute sync will retry)`); })
+        .catch((e) => console.log(`[calendar] Outlook copy not updated yet: ${e.message} (the 5-minute sync will retry)`));
+    }, opts.syncDelayMs == null ? 1500 : opts.syncDelayMs);
+    if (syncTimer.unref) syncTimer.unref();
+  };
+  const withSync = (fn) => async (...args) => {
+    const out = await fn(...args);
+    if (out && out.ok && out.verified) syncSoon();
+    return out;
+  };
 // ── SYSTEM METRICS: ssh to GEX131, return a raw snapshot for the right-rail gauges.
 // One ssh round-trip returns four @@-delimited sections. CPU% and NET rate are
 // computed in the renderer from deltas between polls (cumulative counters here).
@@ -206,7 +229,7 @@ ipcMain.handle('calendar:events', (_e, days) => fetchCalendar(days));
 // calendar: the calendar Fred named; default "Werk" (calendar-assist pickCalendar).
 // remind_minutes: a reminder that many minutes before, linked to the event.
 // Done only when it reads back from iCloud exactly as booked (verified true).
-ipcMain.handle('calendar:add', async (_e, title, start, minutes, location, notes, calendar, remindMinutes) => {
+ipcMain.handle('calendar:add', withSync(async (_e, title, start, minutes, location, notes, calendar, remindMinutes) => {
   const a = await calendarAccount.get();
   if (a.error) return { ok: false, error: a.error };
   const picked = assist.pickCalendar(a, calendar, { env: opts.env || process.env });
@@ -245,7 +268,7 @@ ipcMain.handle('calendar:add', async (_e, title, start, minutes, location, notes
   } catch (e) {
     return { ok: false, verified: false, error: e.message };
   }
-});
+}));
 
 // ── DELETE / MOVE an existing event. Only ever reached after Fred's yes (catalog:
 // confirm, ceiling 'never'). The event is found by its id (the UID that
@@ -345,7 +368,7 @@ async function remindersAfterMove(ev, start) {
 }
 const notChecked = (what) => ({ ok: false, verified: false, could_not_check: true, error: `iCloud said yes to ${what}, but I could not read the calendar back to check it. It may have worked: do NOT do it again; look with calendar.events first.` });
 
-reg('calendar:delete', async (_e, id, title, _when, occurrence, scope) => {
+reg('calendar:delete', withSync(async (_e, id, title, _when, occurrence, scope) => {
   if (!id) return { ok: false, error: 'which event? Look it up with calendar.events first (or describe it with find and day)' };
   // Repeating: only ever with Fred's explicit choice ("this" or "all"), never guessed from an occurrence.
   const one = scope === 'this';
@@ -375,9 +398,9 @@ reg('calendar:delete', async (_e, id, title, _when, occurrence, scope) => {
     return { ok: true, verified: true, deleted: ev.title, ...(ev.recurring ? { only: 'the whole series' } : {}), calendar: ev.cal.name, ...rem,
       done: `Deleted “${ev.title}”${ev.recurring ? ' (the whole series)' : ''} from ${ev.cal.name}${rem.reminder ? `; its reminder ${rem.reminder}` : ''} (checked)` };
   } catch (e) { return { ok: false, error: e.message }; }
-});
+}));
 
-reg('calendar:move', async (_e, id, start, minutes, title, occurrence, scope) => {
+reg('calendar:move', withSync(async (_e, id, start, minutes, title, occurrence, scope) => {
   if (!id) return { ok: false, error: 'which event? Look it up with calendar.events first (or describe it with find and day)' };
   const one = scope === 'this';
   const { a, ev, error } = await locate(id, title, { scope: one ? 'this' : scope === 'all' ? 'all' : undefined });
@@ -428,7 +451,7 @@ reg('calendar:move', async (_e, id, start, minutes, title, occurrence, scope) =>
     return { ok: true, verified: true, title: ev.title, when: moved.when, calendar: ev.cal.name, ...rem,
       done: `Moved “${ev.title}” to ${moved.when} in ${ev.cal.name}${rem.reminder ? `; its reminder ${rem.reminder}` : ''} (checked)` };
   } catch (e) { return { ok: false, error: e.message }; }
-});
+}));
 
 // ── MAIL: Zoho inbox summary over IMAP (stdlib imaplib via a spawned Python
 // script — same pattern as TTS/wakeword, no npm deps). Returns unread count +

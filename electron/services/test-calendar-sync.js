@@ -201,6 +201,37 @@ const at = (h, d = 0) => NOW + d * D + h * H;
     assert.strictEqual(r.toOutlook.deleted + r.originalsDeleted, 0);
   });
 
+  await test('a delete while a sync is running: one more run right after, so the Outlook copy goes now (9 Dec)', async () => {
+    const w = world();
+    const at = (h) => NOW + h * H;
+    w.ic.set('/cal/werk/j.ics', { id: '/cal/werk/j.ics', uid: 'j', ts: at(4), endTs: at(5), title: 'Appointment with John', calendar: 'Werk' });
+    await w.sync.run();
+    assert.strictEqual(w.ol.size, 1);
+    // A sync is busy (it already read iCloud) when Hannibal deletes the original.
+    let release; const gate = new Promise((r) => { release = r; });
+    const list0 = w.icloud.list.bind(w.icloud);
+    let first = true;
+    w.icloud.list = async function () { const r = await list0(); if (first) { first = false; await gate; } return r; };
+    const p1 = w.sync.run();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(w.sync.busy(), true);
+    w.ic.delete('/cal/werk/j.ics');
+    const p2 = w.sync.run({ fresh: true });
+    const p3 = w.sync.run({ fresh: true });          // asked twice: still one extra run
+    release();
+    await p1;
+    const r = await p2; await p3;
+    assert.strictEqual(r.toOutlook.deleted, 1, JSON.stringify(r));
+    assert.strictEqual(w.ol.size, 0);
+    assert.strictEqual(w.sync.busy(), false);
+  });
+
+  await test('a plain run while one is going just joins it (the 5-minute timer)', async () => {
+    const w = world();
+    const a = w.sync.run(); const b = w.sync.run();
+    assert.strictEqual(await a, await b);
+  });
+
   await test('iCloud copy text: all-day dates, times in UTC, a reminder like Outlook\'s', () => {
     const tz = 'Europe/Amsterdam';
     const allDay = copyIcs({ ts: Date.UTC(2026, 11, 7, 23), endTs: Date.UTC(2026, 11, 9, 23), allDay: true, title: 'Ibiza' }, { uid: 'hannibal-sync-x', tz, now: NOW });

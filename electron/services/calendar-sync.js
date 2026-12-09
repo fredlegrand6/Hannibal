@@ -221,8 +221,16 @@ function createCalendarSync({ icloud, outlook, store, now = () => Date.now(), wi
     return r;
   }
 
-  async function run() {
-    if (running) return running;
+  // A run asked for while one is going (Fred just deleted or moved something at
+  // the desk) gets one more run right after it: the current run may have read
+  // the calendars before that change, and the change must not wait 5 minutes.
+  let again = null;
+  async function run({ fresh = false } = {}) {
+    if (running) {
+      if (!fresh) return running;
+      if (!again) again = running.then(() => { again = null; return run(); });
+      return again;
+    }
     running = runOnce().catch((e) => ({ ok: false, error: e.message })).finally(() => { running = null; });
     last = await running;
     return last;
@@ -230,6 +238,7 @@ function createCalendarSync({ icloud, outlook, store, now = () => Date.now(), wi
   let timer = null;
   return {
     run,
+    busy: () => Boolean(running),
     status: () => ({ ok: true, running: Boolean(timer), last }),
     start(everyMs = 5 * 60000) {
       if (timer) return;
