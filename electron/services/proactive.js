@@ -378,7 +378,7 @@ function createBriefScheduler({ send, statePath = path.join(DATA, 'proactive.jso
 
 // Wire both into Electron main.
 let registered = null;   // one scheduler per app run, never two timers
-function registerProactive(ipcMain, { getWindow, onBrief, onReminder, onNudgeDone, banner, statePath, remindersPath, notesPath } = {}) {
+function registerProactive(ipcMain, { getWindow, onBrief, briefExtra, onReminder, onNudgeDone, banner, statePath, remindersPath, notesPath } = {}) {
   if (registered) { console.warn('[proactive] already running, not starting a second scheduler'); return registered; }
   const toRenderer = (channel, payload) => {
     const w = getWindow && getWindow();
@@ -394,7 +394,13 @@ function registerProactive(ipcMain, { getWindow, onBrief, onReminder, onNudgeDon
   ipcMain.handle('notes:find', (_e, query, limit) => notes.find(query, limit));
   ipcMain.handle('notes:remove', (_e, query) => notes.remove(query));
 
-  const brief = createBriefScheduler({ ...(statePath ? { statePath } : {}), send: (job) => { console.log('[proactive] morning brief due → renderer'); toRenderer('proactive:run', job); } });
+  const brief = createBriefScheduler({ ...(statePath ? { statePath } : {}), send: async (job) => {
+    // Last night's reflection, when there is one: the brief leads with it.
+    let extra = '';
+    try { extra = briefExtra ? String((await briefExtra()) || '') : ''; } catch (_) { extra = ''; }
+    console.log(`[proactive] morning brief due → renderer${extra ? ' (with last night\'s reflection)' : ''}`);
+    toRenderer('proactive:run', { ...job, prompt: job.prompt + extra });
+  } });
   ipcMain.handle('proactive:done', (_e, r) => {
     if (r && r.kind === 'nudge') { try { onNudgeDone && onNudgeDone(r); } catch (_) {} return { ok: true }; }
     const res = brief.done(r);

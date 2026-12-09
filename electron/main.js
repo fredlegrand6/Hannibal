@@ -85,6 +85,8 @@ const proactive = registerProactive(ipcMain, {
   getWindow: () => win,
   // Briefs and reminders also reach Fred's phone, wherever he is. With the
   // always-on server, it sends its own morning brief; desk reminders go via it.
+  // The brief leads with last night's reflection (kept on the server).
+  briefExtra: () => (linked() ? bodyLink.request('reflections.brief', {}).then((r) => (r && r.note) || '').catch(() => '') : ''),
   onBrief: (text) => { if (telegram) telegram.notify(`☀️ Morning brief\n\n${text}`, { voice: true }).catch(() => {}); },
   onNudgeDone: (r) => { const done = pendingNudges.get(r.id); if (done) { pendingNudges.delete(r.id); done(r.ok); } },
   // Returns a promise so the reminder is marked delivered (or not) for reminders.recent.
@@ -556,6 +558,10 @@ ipcMain.handle('reminders:cancelPlace', (_e, query) => viaServer('reminders.canc
 ipcMain.handle('nav:go', (_e, destination) => viaServer('nav.go', { destination }));
 ipcMain.handle('nav:eta', (_e, destination) => viaServer('nav.eta', { destination }));
 ipcMain.handle('meetings:recent', (_e, limit) => viaServer('meetings.recent', { limit }));
+// Hannibal's nightly reflections live on the server (services/reflection.js).
+ipcMain.handle('reflections:latest', (_e, day) => viaServer('reflections.latest', { day }));
+ipcMain.handle('reflections:run', () => viaServer('reflections.run', {}));
+ipcMain.handle('reflections:dismiss', (_e, item, wrong, why) => viaServer('reflections.dismiss', { item, wrong: wrong === true || wrong === 'true', why }));
 ipcMain.handle('meetings:find', (_e, query) => viaServer('meetings.find', { query }));
 ipcMain.handle('meetings:retry', (_e, query) => viaServer('meetings.retry', { query }));
 ipcMain.handle('spots:save', (_e, label, note, withPhoto) => viaServer('spots.save', { label, note, with_photo: withPhoto }));
@@ -609,6 +615,8 @@ const nudger = createNudger({
   isKnown: (m) => knownPeople(deskFacts.all().map((f) => f.text).join('\n'))(m),
   zone: () => zoneWatch.status(),
   skip: (n) => deskThreads.isClosedTopic(n.text),
+  // Last night's reflection (on the server): a flagged deadline near, a pattern repeating.
+  extra: () => (linked() ? bodyLink.request('reflections.nudges', {}).then((r) => (r && r.nudges) || []).catch(() => []) : []),
   // Spoken at the desk, at a quiet moment (the renderer waits up to 10 min for one).
   deliver: (n) => new Promise((resolve) => {
     const id = `n${++nudgeSeq}`;
@@ -1425,7 +1433,7 @@ function startBodyLink() {
   bodyLink = new BrainClient({
     url: process.env.HANNIBAL_BODY_URL || 'ws://100.99.70.113:8790',
     token, bodyId: 'mac', reconnect: true,
-    timeouts: { default: 20000 },
+    timeouts: { default: 20000, 'reflections.run': 300000 },
   });
   bodyLink
     .setHandler('body.invoke', async ({ tool, params }) => {
