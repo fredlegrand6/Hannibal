@@ -97,7 +97,37 @@ const proactive = registerProactive(ipcMain, {
     return undefined;   // no phone reachable: the banner and his voice still carry it
   },
   banner: (title, body) => { const { Notification } = require('electron'); if (Notification.isSupported()) new Notification({ title, body }).show(); },
+  // The server keeps a copy of the desk's reminders and sends them itself when
+  // the Mac is asleep or off (8 Dec: two fired ~20 h late). Before firing, the
+  // desk asks "did you send this one already?" (services/desk-reminder-backup.js).
+  backup: {
+    configured: () => bodyLinkWanted(),
+    linked: () => linked(),
+    claim: (r) => bodyLink.request('reminders.deskClaim', { id: r.id }, { timeout: 8000 }),
+  },
+  onRemindersChanged: () => syncDeskRemindersSoon(),
 });   // morning brief + reminders.add/cancel/upcoming
+
+// Send the desk's reminders to the server (on link, on change, every 2 min);
+// the ones it sent while the Mac was away come back and are marked fired here.
+function bodyLinkWanted() {
+  return /^(1|true|on|yes)$/i.test(process.env.HANNIBAL_SERVER_TELEGRAM || '') && !!(process.env.BODY_LINK_TOKEN || '').trim();
+}
+let deskSyncTimer = null;
+async function syncDeskReminders() {
+  if (!linked() || !proactive || !proactive.reminders) return;
+  try {
+    const r = await bodyLink.request('reminders.deskSync', { reminders: proactive.reminders.forBackup() }, { timeout: 10000 });
+    for (const x of (r && r.serverFired) || []) {
+      if (proactive.reminders.markFiredElsewhere(x.id, x.firedTs, x.delivered)) console.log(`[reminder] ${x.id} was sent to the phone by the server while the Mac was away`);
+    }
+  } catch (e) { console.warn('[reminder] backup to the server failed:', e.message); }
+}
+function syncDeskRemindersSoon() {
+  clearTimeout(deskSyncTimer);
+  deskSyncTimer = setTimeout(syncDeskReminders, 1000);
+}
+setInterval(syncDeskReminders, 2 * 60 * 1000).unref();
 
 // Saved facts: while linked, the server's copy is the master. A change made at
 // the desk is applied here at once and sent up; the server's list comes back.
@@ -1447,6 +1477,7 @@ function startBodyLink() {
       console.log('[body] ✓ linked to the always-on server');
       try {
         await bodyLink.request('body.register', { channels: Object.keys(installToolTap._registry || {}).filter((c) => !/^computer(:|$)/.test(c)) });
+        await syncDeskReminders();   // first: a late reminder after sleep waits for this answer
         const r = await bodyLink.request('facts.sync', { facts: deskFacts.all(), lastSynced: lastSyncedFacts() });
         applyServerFacts(r && r.facts);
         const ns = await bodyLink.request('nudge.sync', { keys: nudger.said() }).catch(() => null);
