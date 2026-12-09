@@ -95,6 +95,8 @@ async function storeMemory(text, _ollamaUrl, metadata = {}) {
 }
 
 const SILENCE_MS = 2500;        // end the utterance after this much trailing quiet
+// A yes/no answer is short: end it after this much quiet (was 1.5 s; 9 Dec "still not fast").
+const GATE_END_PAUSE_MS = 900;
 const SILENCE_THRESH = 15;      // LEGACY fixed floor — kept for the confirm-gate path; the main
                                 // listen loop now calibrates a per-room floor (see below).
 const SPEECH_ONSET_SAMPLES = 3; // consecutive loud 100ms samples (~300ms) = real speech, not a blip
@@ -3856,7 +3858,7 @@ RULES:
         if (avg > quietBelow) lastLoud = now;
         if (now - t0 > HARD_CAP_MS) { console.warn('[gate] answer capture hit the time cap'); stop(); return; }
         if (!heard) { if (now - t0 > windowMs) stop(); return; }  // no speech in window → NO
-        if (now - lastLoud > Math.min(SILENCE_MS, 1500)) stop();  // trailing pause → answer done
+        if (now - lastLoud > GATE_END_PAUSE_MS) stop();  // trailing pause → answer done
       }, 100);
     });
   }
@@ -3946,13 +3948,18 @@ RULES:
       decision = false; heardVerdict = 'late';
     }
     const said = decision ? 'yes' : (decidedHow === 'click' || heardVerdict === 'no' ? 'no' : 'unheard');
+    // On a yes, start the action FIRST and say "On it." while it runs: waiting
+    // for that line to be spoken (echo cancelling starting up, the speaker
+    // switching) made every booking a second or two slower (9 Dec).
+    let answered = false;
+    if (said === 'yes') { try { window.hannibal.agentConfirmResponse(req.id, { approved: decision, answer: said }); } catch (_) {} answered = true; }
     try {
       if (said === 'yes') await speakLine('On it.');
       else if (said === 'no') await speakLine('Okay, leaving it.');
       else await speakLine("I didn't get a clear answer, so I haven't done it. Just ask again when you want it.");
     } catch (_) {}
     confirmInFlight = false;
-    try { window.hannibal.agentConfirmResponse(req.id, { approved: decision, answer: said }); } catch (_) {}
+    if (!answered) { try { window.hannibal.agentConfirmResponse(req.id, { approved: decision, answer: said }); } catch (_) {} }
     restOrRearm();   // always-listen: return to the open mic (else just idles)
   }
 
