@@ -3799,8 +3799,11 @@ RULES:
     if (rec) rec.ondataavailable = (e) => e.data.size && localChunks.push(e.data);
     return await new Promise((resolve) => {
       let timer = null, settled = false;
+      let t0 = performance.now(), lastLoud = t0, streak = 0, heard = false, heardAt = 0, endWhy = 'click';
       const onStop = async () => {
         confirmCancel = null;
+        const endAt = performance.now();
+        console.warn(`[timing] gate: heard speech after ${heardAt ? Math.round(heardAt - t0) : '-'} ms, answer ended after ${Math.round(endAt - t0)} ms (${endWhy})`);
         try { srcNode.disconnect(); } catch (_) {}
         let blob;
         if (useTap) {
@@ -3810,13 +3813,19 @@ RULES:
           stream.getTracks().forEach((t) => t.stop());
           blob = new Blob(localChunks, { type: 'audio/webm' });
         }
+        // Show he got it straight away (the orb stayed on "listening" while
+        // Whisper worked, 9 Dec). After the clip is taken: "thinking" warms up
+        // echo cancelling, which silences the open mic.
+        setPhase('thinking');
         if (!blob.size) { resolve(null); return; }
         // Same language rule as a normal turn (auto among his languages), so a
         // Dutch "ja" or a French "oui" isn't forced into English spelling.
         const code = cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto');
         try {
+          const sttT0 = performance.now();
           const r = await fetch(`${cfg.whisperUrl}/transcribe?language=${code}&hint=${LANG_CODE[currentLanguage] || 'en'}&foreign=redo`, { method: 'POST', body: blob });
           const j = await r.json();
+          console.warn(`[timing] gate: speech-to-text ${Math.round(performance.now() - sttT0)} ms`);
           // A clearly different voice (a guest, the TV) cannot say yes for Fred:
           // treated as no answer, so he asks again. Short "yes"/"ja" clips are
           // "unknown" and still count, as before.
@@ -3839,7 +3848,7 @@ RULES:
       const onset = Math.max(SILENCE_THRESH, speechThreshold);
       const release = Math.max(SILENCE_THRESH, noiseFloor + NOISE_RELEASE_MARGIN);
       const HARD_CAP_MS = windowMs + 6000;
-      const t0 = performance.now(); let lastLoud = t0, streak = 0, heard = false;
+      t0 = performance.now(); lastLoud = t0;
       // The room right now can be louder than when it was calibrated (music, a
       // fan, the TV). Learn it from the moments before Fred speaks, and also call
       // it "quiet" once the level falls well under his own speaking level, so the
@@ -3850,15 +3859,15 @@ RULES:
         let sum = 0; for (let i = 0; i < freq.length; i++) sum += freq[i];
         const avg = sum / freq.length, now = performance.now();
         if (avg >= onset) streak++; else streak = 0;
-        if (streak >= SPEECH_ONSET_SAMPLES) heard = true;
+        if (streak >= SPEECH_ONSET_SAMPLES && !heard) { heard = true; heardAt = now; }
         if (!heard) { pre.push(avg); if (pre.length > 30) pre.shift(); }
         else if (avg >= onset) { speechSum += avg; speechN++; }
         const room = pre.length ? [...pre].sort((x, y) => x - y)[Math.floor(pre.length / 2)] : 0;
         const quietBelow = Math.max(release, room + NOISE_RELEASE_MARGIN, speechN ? (speechSum / speechN) * 0.55 : 0);
         if (avg > quietBelow) lastLoud = now;
-        if (now - t0 > HARD_CAP_MS) { console.warn('[gate] answer capture hit the time cap'); stop(); return; }
-        if (!heard) { if (now - t0 > windowMs) stop(); return; }  // no speech in window → NO
-        if (now - lastLoud > GATE_END_PAUSE_MS) stop();  // trailing pause → answer done
+        if (now - t0 > HARD_CAP_MS) { console.warn('[gate] answer capture hit the time cap'); endWhy = 'time cap'; stop(); return; }
+        if (!heard) { if (now - t0 > windowMs) { endWhy = 'no speech'; stop(); } return; }  // no speech in window → NO
+        if (now - lastLoud > GATE_END_PAUSE_MS) { endWhy = 'pause'; stop(); }  // trailing pause → answer done
       }, 100);
     });
   }
