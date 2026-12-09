@@ -99,6 +99,8 @@ const SILENCE_MS = 2500;        // end the utterance after this much trailing qu
 const GATE_END_PAUSE_MS = 900;
 // ...and never runs longer than this after he starts ("yes, book it, Hannibal" fits).
 const GATE_MAX_ANSWER_MS = 2200;
+// The yes/no listener transcribes the last this-many seconds each time round.
+const GATE_LOOKBACK_S = 4;
 const SILENCE_THRESH = 15;      // LEGACY fixed floor — kept for the confirm-gate path; the main
                                 // listen loop now calibrates a per-room floor (see below).
 const SPEECH_ONSET_SAMPLES = 3; // consecutive loud 100ms samples (~300ms) = real speech, not a blip
@@ -3777,8 +3779,55 @@ RULES:
   // silence/timeout. Uses its own mic + recorder so it never collides with the
   // normal listening loop's shared state.
   let confirmCancel = null;
+
+  // Listen for the yes/no on the open mic by TRANSCRIBING as we go, not by
+  // loudness: with music or people in the room the loudness check fired at
+  // once on the room, cut the clip before Fred spoke ("Music", ""), and his
+  // "Yes." came after the gate had given up (9 Dec). Now: every ~second, the
+  // last few seconds go to Whisper, and it stops the moment a yes or no is in it.
+  async function listenOnTap(windowMs) {
+    const sr = tap.ring.sampleRate;
+    const mark = tap.mark();
+    const t0 = performance.now();
+    const code = cfg.sttLanguage === 'follow' ? (LANG_CODE[currentLanguage] || 'en') : (cfg.sttLanguage || 'auto');
+    const guestOn = () => { try { return !!(guestMode && guestMode.isOn()); } catch (_) { return false; } };
+    let cancelled = false, best = '', tries = 0, why = 'window';
+    confirmCancel = () => { cancelled = true; };
+    await new Promise((r) => setTimeout(r, 800));
+    while (!cancelled) {
+      const now = tap.mark();
+      const from = Math.max(mark - Math.floor(0.3 * sr), now - Math.floor(GATE_LOOKBACK_S * sr));
+      const wav = tap.wav(from, 0, 0);
+      let text = '', spk = null;
+      try {
+        const r = await fetch(`${cfg.whisperUrl}/transcribe?language=${code}&hint=${LANG_CODE[currentLanguage] || 'en'}&foreign=redo`, { method: 'POST', body: new Blob([wav], { type: 'audio/wav' }) });
+        const j = await r.json();
+        text = fixTranscript(((j && j.transcript) || '').trim()); spk = j && j.speaker;
+      } catch (e) { console.warn('[gate] transcribe failed', e && e.message); }
+      tries++;
+      if (cancelled) break;
+      // Only while guest mode is on can another voice not answer for Fred: a
+      // 4 s clip with music in it tags "other" even with his "yes" inside.
+      const otherVoice = guestOn() && spk && spk.tag === 'other';
+      const verdict = text && !otherVoice ? classifyConfirmation(text) : 'silence';
+      if (text) console.warn(`[gate] hearing ${JSON.stringify(text)} → ${otherVoice ? 'another voice (guest mode)' : verdict}`);
+      if (verdict === 'yes' || verdict === 'no') { best = text; why = verdict; break; }
+      if (verdict === 'unclear') best = text;
+      if (performance.now() - t0 > windowMs) break;
+    }
+    confirmCancel = null;
+    if (cancelled) why = 'click';
+    setPhase('thinking');
+    console.warn(`[timing] gate: answer after ${Math.round(performance.now() - t0)} ms, ${tries} listen(s) (${why})`);
+    return best;
+  }
+
   async function recordConfirmation(windowMs = 8000) {
     setPhase('listening');
+    if (tap && tap.alive() && micStream && tap.ring) {
+      console.warn('[gate] listening on the open mic (tap)');
+      return await listenOnTap(windowMs);
+    }
     // Listen on the SAME always-open mic the normal turns use (the audio tap).
     // A second, freshly opened mic stream came back empty right after Apple's
     // echo cancelling let go of the mic (9 Dec: every gate answer was "" while
