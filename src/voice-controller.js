@@ -3837,11 +3837,13 @@ RULES:
       let verdict = text && !otherVoice ? classifyConfirmation(text) : 'silence';
       // The line that started this action was not clearly Fred's voice (9 Dec):
       // then the yes must be his sure voice, or carry his name ("Hannibal, yes").
-      if (verdict === 'yes' && !sureYes(text, spk)) { verdict = 'unclear'; gateNeedsName = true; }
+      // A refused yes is not kept as `best` (the caller would re-read it as a yes).
+      let refused = false;
+      if (verdict === 'yes' && !sureYes(text, spk)) { verdict = 'unclear'; gateNeedsName = true; refused = true; }
       if (text) console.warn(`[gate] hearing ${JSON.stringify(text)} → ${otherVoice ? 'another voice (guest mode)' : verdict}${spk && spk.sim != null ? ` (voice ${spk.tag} ${spk.sim})` : ''}`);
       if (verdict === 'yes' || verdict === 'no') logGateVoice(text, verdict, spk);
       if (verdict === 'yes' || verdict === 'no') { best = text; why = verdict; break; }
-      if (verdict === 'unclear') best = text;
+      if (verdict === 'unclear' && !refused) best = text;
       if (performance.now() - t0 > windowMs) break;
     }
     confirmCancel = null;
