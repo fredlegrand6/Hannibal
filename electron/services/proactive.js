@@ -150,7 +150,44 @@ function createReminderTools({ filePath = path.join(DATA, 'reminders.json'), not
     return due.map((r) => ({ id: r.id, message: r.message, triggerTs: r.triggerTs }));
   }
 
-  return { add, cancel, upcoming, recent, takeDue, markDelivered, forEvent, retime };
+  // Due now and not fired yet, WITHOUT marking them (the desk asks the server first).
+  function peekDue() {
+    const t = now();
+    return read().filter((r) => !r.fired && Number(r.triggerTs) <= t)
+      .map((r) => ({ id: r.id, message: r.message, triggerTs: r.triggerTs }));
+  }
+  // Mark one fired here. false = it was already fired (or gone): don't say it again.
+  // expectTs: the time we saw when we decided to fire; if the reminder was
+  // moved meanwhile (its event moved), leave it for its new time.
+  function markFired(id, expectTs) {
+    const list = read();
+    const r = list.find((x) => x.id === id);
+    if (!r || r.fired) return false;
+    if (expectTs !== undefined && (Number(r.triggerTs) !== Number(expectTs) || Number(r.triggerTs) > now())) return false;
+    r.fired = true; r.firedTs = now();
+    write(list);
+    return true;
+  }
+  // The server already sent this one to the phone while the Mac was away.
+  function markFiredElsewhere(id, firedTs, delivered, expectTs) {
+    const list = read();
+    const r = list.find((x) => x.id === id);
+    if (!r || r.fired) return false;
+    if (expectTs !== undefined && Number(r.triggerTs) !== Number(expectTs)) return false;
+    r.fired = true; r.firedTs = Number(firedTs) || now(); r.firedBy = 'server';
+    if (delivered !== undefined) r.delivered = delivered !== false;
+    write(list);
+    return true;
+  }
+  // What the server keeps a copy of: every unfired reminder, plus the ones
+  // fired in the last 2 days (so it knows they're done).
+  function forBackup() {
+    const since = now() - 2 * 24 * 3600000;
+    return read().filter((r) => r && r.id && (!r.fired || Number(r.firedTs || r.triggerTs) >= since))
+      .map((r) => ({ id: r.id, message: r.message, triggerTs: Number(r.triggerTs), fired: !!r.fired, ...(r.firedTs ? { firedTs: r.firedTs } : {}) }));
+  }
+
+  return { add, cancel, upcoming, recent, takeDue, peekDue, markFired, markFiredElsewhere, forBackup, markDelivered, forEvent, retime };
 }
 
 // Two ids for the same calendar event: its address (href or full URL) or its UID.
@@ -378,13 +415,13 @@ function createBriefScheduler({ send, statePath = path.join(DATA, 'proactive.jso
 
 // Wire both into Electron main.
 let registered = null;   // one scheduler per app run, never two timers
-function registerProactive(ipcMain, { getWindow, onBrief, briefExtra, onReminder, onNudgeDone, banner, statePath, remindersPath, notesPath } = {}) {
+function registerProactive(ipcMain, { getWindow, onBrief, briefExtra, onReminder, onNudgeDone, banner, statePath, remindersPath, notesPath, backup, onRemindersChanged } = {}) {
   if (registered) { console.warn('[proactive] already running, not starting a second scheduler'); return registered; }
   const toRenderer = (channel, payload) => {
     const w = getWindow && getWindow();
     try { w && !w.isDestroyed() && w.webContents.send(channel, payload); } catch (_) {}
   };
-  const reminders = createReminderTools({ ...(remindersPath ? { filePath: remindersPath } : {}), notify: () => toRenderer('reminders:changed', {}) });
+  const reminders = createReminderTools({ ...(remindersPath ? { filePath: remindersPath } : {}), notify: () => { toRenderer('reminders:changed', {}); if (onRemindersChanged) { try { onRemindersChanged(); } catch (_) {} } } });
   ipcMain.handle('reminders:add', (_e, message, at) => reminders.add(message, at));
   ipcMain.handle('reminders:cancel', (_e, query) => reminders.cancel(query));
   ipcMain.handle('reminders:upcoming', () => reminders.upcoming());
@@ -415,7 +452,7 @@ function registerProactive(ipcMain, { getWindow, onBrief, briefExtra, onReminder
   // always open that moment could fail to come for days (one due 18 Nov was
   // still waiting on 22 Nov). Now each due reminder goes out at once as a Mac
   // banner and to Fred's phone, and the page speaks it at the next chance.
-  const fireDue = createReminderFirer({ reminders, toRenderer, onReminder, banner });
+  const fireDue = createReminderFirer({ reminders, toRenderer, onReminder, banner, backup });
   const firstFire = setTimeout(fireDue, 15000);
   const fireTimer = setInterval(fireDue, 20000);
   // First check shortly after launch (the window needs a moment), then every minute.
@@ -427,24 +464,73 @@ function registerProactive(ipcMain, { getWindow, onBrief, briefExtra, onReminder
 
 // Takes every due reminder once and sends it out: Mac banner, phone, voice.
 // One missed by hours (the Mac was asleep or off) still goes out, marked late.
-function createReminderFirer({ reminders, toRenderer = () => {}, onReminder = null, banner = null, now = () => Date.now() }) {
-  return function fireDue() {
-    let due = [];
-    try { due = reminders.takeDue(); } catch (e) { console.warn('[reminder] check failed:', e.message); return []; }
-    for (const r of due) {
-      const lateMin = Math.round((now() - Number(r.triggerTs)) / 60000);
-      const late = lateMin >= 30 ? ` (this was due ${new Date(Number(r.triggerTs)).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}, I missed it)` : '';
-      const message = `${r.message}${late}`;
-      console.log(`[reminder] fired: ${r.message}${late ? ` — ${lateMin} min late` : ''}`);
-      try { banner && banner('Hannibal reminder', message); } catch (_) {}
-      toRenderer('reminders:due', { id: r.id, message });
-      if (onReminder) {
-        Promise.resolve().then(() => onReminder(message))
-          .then((res) => { if (res !== undefined) reminders.markDelivered(r.id, res !== false); })
-          .catch((e) => { console.warn('[reminder] could not reach the phone:', e.message); reminders.markDelivered(r.id, false, e.message); });
-      }
+//
+// `backup` (optional, the always-on server keeps a copy of the desk's
+// reminders and sends them itself when the Mac is away, see
+// desk-reminder-backup.js): { configured(), linked(), claim(r) → Promise }.
+// With it, the desk asks the server before firing ("did you send this one
+// already?"), so a reminder the server sent while the Mac slept is not said a
+// second time when it wakes. Without a link, an on-time one still fires here;
+// a late one waits up to holdMs for the link to come back first.
+function createReminderFirer({ reminders, toRenderer = () => {}, onReminder = null, banner = null, now = () => Date.now(),
+  backup = null, graceMs = 60 * 1000, holdMs = 3 * 60 * 1000 }) {
+  const announce = (r) => {
+    const lateMin = Math.round((now() - Number(r.triggerTs)) / 60000);
+    const late = lateMin >= 30 ? ` (this was due ${new Date(Number(r.triggerTs)).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}, I missed it)` : '';
+    const message = `${r.message}${late}`;
+    console.log(`[reminder] fired: ${r.message}${late ? ` — ${lateMin} min late` : ''}`);
+    try { banner && banner('Hannibal reminder', message); } catch (_) {}
+    toRenderer('reminders:due', { id: r.id, message });
+    if (onReminder) {
+      Promise.resolve().then(() => onReminder(message))
+        .then((res) => { if (res !== undefined) reminders.markDelivered(r.id, res !== false); })
+        .catch((e) => { console.warn('[reminder] could not reach the phone:', e.message); reminders.markDelivered(r.id, false, e.message); });
     }
-    return due;
+  };
+  const fireHere = (r) => { if (reminders.markFired(r.id, r.triggerTs)) announce(r); };
+
+  const inflight = new Set();
+  const holding = new Map();   // id → when we first saw it late with no link
+  return function fireDue() {
+    if (!backup || !backup.configured()) {
+      let due = [];
+      try { due = reminders.takeDue(); } catch (e) { console.warn('[reminder] check failed:', e.message); return []; }
+      for (const r of due) announce(r);
+      return due;
+    }
+    let due = [];
+    try { due = reminders.peekDue(); } catch (e) { console.warn('[reminder] check failed:', e.message); return []; }
+    const handled = [];
+    for (const r of due) {
+      if (inflight.has(r.id)) continue;
+      const late = now() - Number(r.triggerTs);
+      if (!backup.linked()) {
+        if (late < graceMs) { fireHere(r); handled.push(r); continue; }   // the server hasn't sent it yet
+        // The server has probably sent this one while the Mac was away: give
+        // the link a few minutes to come back and ask. Then fire it anyway.
+        if (!holding.has(r.id)) { holding.set(r.id, now()); console.log(`[reminder] "${r.message}" is late; asking the server first`); }
+        if (now() - holding.get(r.id) < holdMs) continue;
+        holding.delete(r.id); fireHere(r); handled.push(r); continue;
+      }
+      inflight.add(r.id);
+      handled.push(r);
+      Promise.resolve().then(() => backup.claim(r))
+        .then((res) => {
+          holding.delete(r.id);
+          if (res && res.firedByServer) {
+            reminders.markFiredElsewhere(r.id, res.firedTs, res.delivered, r.triggerTs);
+            console.log(`[reminder] "${r.message}" was already sent to the phone by the server while the Mac was away`);
+          } else fireHere(r);
+        })
+        .catch((e) => {
+          console.warn('[reminder] could not ask the server:', e.message);
+          if (now() - Number(r.triggerTs) < graceMs) fireHere(r);         // on time: don't wait
+          else if (!holding.has(r.id)) holding.set(r.id, now());           // late: retry next tick, fire after holdMs
+          else if (now() - holding.get(r.id) >= holdMs) { holding.delete(r.id); fireHere(r); }
+        })
+        .finally(() => inflight.delete(r.id));
+    }
+    return handled;
   };
 }
 

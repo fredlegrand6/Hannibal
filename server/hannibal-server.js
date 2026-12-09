@@ -109,6 +109,9 @@ registerUsage(ipc, meter, { other: (n) => (hub && hub.linked() ? hub.invoke('usa
 claudeBrain.setJournal(journal, { liveFile: path.join(CFG.dataDir, 'conversation-live.json'), whereName: process.env.HANNIBAL_WHERE || 'phone' });
 
 const reminders = createReminderTools({ filePath: path.join(CFG.dataDir, 'reminders.json') });
+// A copy of the desk's reminders: sent from here when the Mac is asleep or off.
+const { createDeskReminderBackup } = require(path.join(SERVICES, 'desk-reminder-backup'));
+const deskBackup = createDeskReminderBackup({ filePath: path.join(CFG.dataDir, 'desk-reminders-backup.json') });
 // Arrive/leave reminders: the iPhone app watches the places (server/place-reminders.js).
 const { createPlaceReminders } = require('./place-reminders');
 const places = createPlaceReminders({ filePath: path.join(CFG.dataDir, 'place-reminders.json'), onChange: () => { if (phoneApp) phoneApp.placesChanged(); } });
@@ -180,13 +183,19 @@ const linkedReminders = createLinkedReminders({
 });
 ipc.handle('reminders:upcoming', async () => {
   const here = reminders.upcoming();
-  const mac = await macUpcoming();
+  // Mac asleep: its list isn't reachable, but the copy kept here is.
+  const mac = (hub && hub.linked()) ? await macUpcoming() : deskBackup.upcoming();
   return mac.length ? { ok: true, reminders: [...here.reminders, ...mac.map((r) => ({ ...r, set: 'at the desk' }))] } : here;
 });
 
 ipc.handle('reminders:recent', async (_e, hours) => {
   const here = reminders.recent(hours);
-  if (!hub || !hub.linked()) return here;
+  if (!hub || !hub.linked()) {
+    // Desk reminders this server sent while the Mac was away.
+    const b = deskBackup.recent(hours);
+    const tag = (x) => ({ ...x, set: 'at the desk' });
+    return { ...here, wentOff: [...here.wentOff, ...b.wentOff.map(tag)], missed: [...here.missed, ...b.missed.map(tag)] };
+  }
   try {
     const mac = await hub.invoke('reminders.recent', { hours }, 15000);
     if (mac && mac.ok) {
@@ -472,6 +481,9 @@ if (process.env.BODY_LINK_TOKEN) {
         // The desk sends something to Fred's phone (a reminder that fired there).
         'phone.notify': async ({ text, voice } = {}) => { await tellFred(String(text || ''), { voice: !!voice }); return { ok: true }; },
         // The desk moves or deletes a calendar event whose reminder was set here (from the phone).
+        // The desk's reminders, kept here so they still go off when the Mac sleeps.
+        'reminders.deskSync': ({ reminders: list } = {}) => deskBackup.sync(list),
+        'reminders.deskClaim': ({ id } = {}) => deskBackup.claim(id),
         'reminders.linked': () => ({ reminders: reminders.upcoming().reminders.filter((r) => r.eventId) }),
         // Place reminders set at the desk live here (the phone watches them).
         'reminders.place': ({ message, place, on } = {}) => places.add(message, place, on),
@@ -514,6 +526,26 @@ async function fireReminders() {
       console.warn('[reminders] send failed:', e.message);
       reminders.markDelivered(r.id, false, e.message);   // so "did it go off?" gets an honest no
     }
+  }
+  // Desk reminders the Mac didn't fire (asleep, shut or off): send them from here.
+  let deskDue = [];
+  try { deskDue = deskBackup.takeDue(); } catch (e) { console.warn('[reminders] desk backup check failed:', e.message); }
+  for (const r of deskDue) {
+    const lateMin = Math.round((Date.now() - Number(r.triggerTs)) / 60000);
+    console.log(`[reminders] desk reminder due, Mac didn't fire it (${lateMin} min): ${r.message}`);
+    // Delivered = the phone app had it on screen, a push could go out, or
+    // Telegram sent it. If none did, it goes back in the queue (retried, and
+    // the desk still says it when the Mac wakes).
+    let ok = false; let why = 'no phone app, push or Telegram reached';
+    try {
+      const text = `⏰ Reminder: ${r.message}`;
+      const onScreen = phoneApp ? phoneApp.notify(text) : 0;
+      const pushed = !onScreen && !!(phoneApp && phoneApp.canPush && phoneApp.canPush());
+      const tg = await telegram.notify(text, { voice: true }).catch((e) => { why = e.message; return null; });
+      ok = onScreen > 0 || pushed || !!(tg && tg.ok);
+    } catch (e) { why = e.message; }
+    if (!ok) console.warn('[reminders] desk reminder not delivered, will retry:', why);
+    deskBackup.markDelivered(r.id, ok, ok ? undefined : why);
   }
 }
 
