@@ -39,7 +39,7 @@ t("Fred's own list", () => {
 
 t('his name in the answer is not doubt (7 Dec, "book it?")', () => {
   all(['Yes, book it. Hey Hannibal, yes, book it.', 'Hannibal, yes. Hannibal, yes.', 'Yes. Hey Hannibal. Yes.', 'Hannibal, yes.',
-    'Bucket, please.', 'Hey Hannibal, ja.', 'Okay Hannibal.'], 'yes');
+    'Bucket, please.', 'Yes. Hmm.', 'Hey Hannibal, ja.', 'Okay Hannibal.'], 'yes');
   all(['Hannibal, no.', 'Hey Hannibal, nee.'], 'no');
   all(['Hey Hannibal.', 'Hannibal.'], 'silence');
   all(['Hannibal, yes but tomorrow', 'Hey Hannibal, what time?'], 'unclear');

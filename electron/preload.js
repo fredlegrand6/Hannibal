@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('hannibal', {
   vioStop: () => ipcRenderer.invoke('vio:stop'),
   vioWarm: () => ipcRenderer.invoke('vio:warm'),
   vioRelease: () => ipcRenderer.invoke('vio:release'),
+  vioReleaseWait: (ms) => ipcRenderer.invoke('vio:releaseWait', ms),   // -> { ok } once the mic is free again
   vioClip: (ms) => ipcRenderer.invoke('vio:clip', ms),
   vioSpeakers: () => ipcRenderer.invoke('vio:speakers'),                  // -> { helper, pinned, pinnedName, pinnedPresent, macDefault, outputs }
   vioPin: (uid, name) => ipcRenderer.invoke('vio:pin', uid, name),        // "" = follow the Mac
