@@ -142,6 +142,38 @@ function world() {
     assert.strictEqual(rec.wentOff[0].message, 'Doctor');
   });
 
+  await test('server could not deliver (no phone, Telegram down): it retries, and the desk still says it on wake', async () => {
+    const w = world();
+    w.desk.add('Appointment', '2026-12-08T09:40'); w.sync();
+    w.link.up = false;
+    w.clock.set('2026-12-08T09:41:05');
+    const [r] = w.server.takeDue();
+    w.server.markDelivered(r.id, false, 'telegram down');
+    w.clock.add(30000);
+    assert.strictEqual(w.server.takeDue().length, 1, 'back in the queue');
+    for (let i = 0; i < 9; i++) { w.server.markDelivered(r.id, false, 'telegram down'); w.server.takeDue(); }
+    assert.strictEqual(w.server.takeDue().length, 0, 'gave up after 10 tries');
+    assert.strictEqual(w.server.recent(24).missed.length, 1);
+    w.clock.set('2026-12-08T12:00:00'); w.link.up = true; w.sync();
+    await quietly(async () => { w.fire(); await tick(); });
+    assert.strictEqual(w.said.length, 1, 'the desk says it when it wakes');
+  });
+
+  await test('reminder moved while the desk was asking the server: it waits for its new time', async () => {
+    const w = world();
+    const a = w.desk.add('call before the meeting', '2026-12-08T10:00'); w.sync();
+    w.clock.set('2026-12-08T10:00:10');
+    let release;
+    const desk = w.desk;
+    const fire = createReminderFirer({ reminders: desk, now: w.clock.now, banner: (_t, b) => w.said.push(b),
+      backup: { configured: () => true, linked: () => true, claim: (r) => new Promise((res) => { release = () => res(w.server.claim(r.id)); }) } });
+    await quietly(async () => { fire(); await tick(); });
+    desk.retime(a.id, Date.parse('2026-12-08T16:00'));   // its event moved
+    release(); await quietly(tick);
+    assert.strictEqual(w.said.length, 0, 'not said at the old time');
+    assert.deepStrictEqual(desk.upcoming().reminders.map((x) => x.message), ['call before the meeting']);
+  });
+
   await test('without a server (no body link) the desk works exactly as before', async () => {
     let t = Date.parse('2026-12-08T09:00');
     const desk = createReminderTools({ filePath: tmp('solo'), now: () => t });

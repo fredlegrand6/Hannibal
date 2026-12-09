@@ -157,19 +157,23 @@ function createReminderTools({ filePath = path.join(DATA, 'reminders.json'), not
       .map((r) => ({ id: r.id, message: r.message, triggerTs: r.triggerTs }));
   }
   // Mark one fired here. false = it was already fired (or gone): don't say it again.
-  function markFired(id) {
+  // expectTs: the time we saw when we decided to fire; if the reminder was
+  // moved meanwhile (its event moved), leave it for its new time.
+  function markFired(id, expectTs) {
     const list = read();
     const r = list.find((x) => x.id === id);
     if (!r || r.fired) return false;
+    if (expectTs !== undefined && (Number(r.triggerTs) !== Number(expectTs) || Number(r.triggerTs) > now())) return false;
     r.fired = true; r.firedTs = now();
     write(list);
     return true;
   }
   // The server already sent this one to the phone while the Mac was away.
-  function markFiredElsewhere(id, firedTs, delivered) {
+  function markFiredElsewhere(id, firedTs, delivered, expectTs) {
     const list = read();
     const r = list.find((x) => x.id === id);
     if (!r || r.fired) return false;
+    if (expectTs !== undefined && Number(r.triggerTs) !== Number(expectTs)) return false;
     r.fired = true; r.firedTs = Number(firedTs) || now(); r.firedBy = 'server';
     if (delivered !== undefined) r.delivered = delivered !== false;
     write(list);
@@ -483,7 +487,7 @@ function createReminderFirer({ reminders, toRenderer = () => {}, onReminder = nu
         .catch((e) => { console.warn('[reminder] could not reach the phone:', e.message); reminders.markDelivered(r.id, false, e.message); });
     }
   };
-  const fireHere = (r) => { if (reminders.markFired(r.id)) announce(r); };
+  const fireHere = (r) => { if (reminders.markFired(r.id, r.triggerTs)) announce(r); };
 
   const inflight = new Set();
   const holding = new Map();   // id → when we first saw it late with no link
@@ -514,7 +518,7 @@ function createReminderFirer({ reminders, toRenderer = () => {}, onReminder = nu
         .then((res) => {
           holding.delete(r.id);
           if (res && res.firedByServer) {
-            reminders.markFiredElsewhere(r.id, res.firedTs, res.delivered);
+            reminders.markFiredElsewhere(r.id, res.firedTs, res.delivered, r.triggerTs);
             console.log(`[reminder] "${r.message}" was already sent to the phone by the server while the Mac was away`);
           } else fireHere(r);
         })

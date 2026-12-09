@@ -413,7 +413,7 @@ function createPhoneApp(opts = {}) {
   /** Show a remembered photo in the open app. */
   function showPhoto(id, caption) { push({ type: 'photo', id: String(id), text: String(caption || '') }, nativeClients); }
 
-  return { start, stop, notify, navigate, ask, think, showPhoto, lastPhoto: () => lastImage, placesChanged, handle, _confirmer: confirmer, _pending: pending, _places: opts.places };
+  return { start, stop, notify, canPush, navigate, ask, think, showPhoto, lastPhoto: () => lastImage, placesChanged, handle, _confirmer: confirmer, _pending: pending, _places: opts.places };
 }
 
 module.exports = { createPhoneApp, PHONE_APP_CONTEXT };

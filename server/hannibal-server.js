@@ -533,13 +533,19 @@ async function fireReminders() {
   for (const r of deskDue) {
     const lateMin = Math.round((Date.now() - Number(r.triggerTs)) / 60000);
     console.log(`[reminders] desk reminder due, Mac didn't fire it (${lateMin} min): ${r.message}`);
+    // Delivered = the phone app had it on screen, a push could go out, or
+    // Telegram sent it. If none did, it goes back in the queue (retried, and
+    // the desk still says it when the Mac wakes).
+    let ok = false; let why = 'no phone app, push or Telegram reached';
     try {
-      await tellFred(`⏰ Reminder: ${r.message}`, { voice: true });
-      deskBackup.markDelivered(r.id, true);
-    } catch (e) {
-      console.warn('[reminders] send failed:', e.message);
-      deskBackup.markDelivered(r.id, false, e.message);
-    }
+      const text = `⏰ Reminder: ${r.message}`;
+      const onScreen = phoneApp ? phoneApp.notify(text) : 0;
+      const pushed = !onScreen && !!(phoneApp && phoneApp.canPush && phoneApp.canPush());
+      const tg = await telegram.notify(text, { voice: true }).catch((e) => { why = e.message; return null; });
+      ok = onScreen > 0 || pushed || !!(tg && tg.ok);
+    } catch (e) { why = e.message; }
+    if (!ok) console.warn('[reminders] desk reminder not delivered, will retry:', why);
+    deskBackup.markDelivered(r.id, ok, ok ? undefined : why);
   }
 }
 

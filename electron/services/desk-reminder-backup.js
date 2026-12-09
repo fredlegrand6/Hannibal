@@ -11,13 +11,14 @@
 // asleep, shut or off — the server sends it to Fred's phone itself. When the
 // Mac comes back, it asks before firing a late one, so Fred never gets it twice.
 //
-// One entry: { id, message, triggerTs, firedBy: null | 'desk' | 'server',
+// One entry: { id, message, triggerTs, firedBy: null | 'desk' | 'server' | 'failed' (gave up, left to the desk),
 //              firedTs, delivered, deliveryError, seenTs }
 const fs = require('fs');
 const path = require('path');
 
 const GRACE_MS = 60 * 1000;              // the desk fires within ~20 s when awake
 const KEEP_MS = 7 * 24 * 3600 * 1000;    // fired ones are remembered a week
+const MAX_TRIES = 10;                    // ~5 min of retries at the server's 30 s tick
 
 function createDeskReminderBackup({ filePath, now = () => Date.now(), graceMs = GRACE_MS } = {}) {
   const read = () => {
@@ -46,6 +47,8 @@ function createDeskReminderBackup({ filePath, now = () => Date.now(), graceMs = 
       seen.add(d.id);
       const have = mine.get(d.id);
       if (have && have.firedBy === 'server') { out.push(have); continue; }   // we already sent it
+      // Claimed by the desk / given up, at the same time: keep that (a moved one starts fresh).
+      if (have && have.firedBy && !d.fired && Number(have.triggerTs) === Number(d.triggerTs)) { out.push(have); continue; }
       if (d.fired) {
         if (have) out.push({ ...have, firedBy: have.firedBy || 'desk', firedTs: have.firedTs || Number(d.firedTs) || now() });
         continue;                                                           // fired at the desk, nothing new to keep
@@ -65,7 +68,7 @@ function createDeskReminderBackup({ filePath, now = () => Date.now(), graceMs = 
     const r = list.find((x) => x.id === String(id));
     if (!r) return { ok: true, claimed: true, known: false };
     if (r.firedBy === 'server') return { ok: true, firedByServer: true, firedTs: r.firedTs, delivered: r.delivered };
-    if (!r.firedBy) { r.firedBy = 'desk'; r.firedTs = now(); write(list); }
+    if (!r.firedBy || r.firedBy === 'failed') { r.firedBy = 'desk'; r.firedTs = now(); write(list); }
     return { ok: true, claimed: true };
   }
 
@@ -80,12 +83,17 @@ function createDeskReminderBackup({ filePath, now = () => Date.now(), graceMs = 
     return due.map((r) => ({ id: r.id, message: r.message, triggerTs: r.triggerTs }));
   }
 
+  // Not delivered: put it back so the next tick tries again, and so the desk
+  // (if it wakes) still says it. After MAX_TRIES it is left to the desk alone.
   function markDelivered(id, ok, error) {
     const list = read();
     const r = list.find((x) => x.id === id);
     if (!r) return;
-    r.delivered = !!ok;
-    if (!ok) r.deliveryError = String(error || '').slice(0, 200); else delete r.deliveryError;
+    if (ok) { r.delivered = true; delete r.deliveryError; write(list); return; }
+    r.tries = (Number(r.tries) || 0) + 1;
+    r.deliveryError = String(error || '').slice(0, 200);
+    if (r.tries >= MAX_TRIES) { r.firedBy = 'failed'; r.delivered = false; }
+    else { r.firedBy = null; delete r.firedTs; }
     write(list);
   }
 
@@ -97,10 +105,10 @@ function createDeskReminderBackup({ filePath, now = () => Date.now(), graceMs = 
   // The ones the server sent for the desk lately (for "did it go off?").
   function recent(hours = 48) {
     const since = now() - Math.max(1, Number(hours) || 48) * 3600000;
-    const sent = read().filter((r) => r.firedBy === 'server' && Number(r.firedTs) >= since);
+    const sent = read().filter((r) => (r.firedBy === 'server' || r.firedBy === 'failed') && Number(r.firedTs || r.seenTs) >= since);
     return {
-      wentOff: sent.filter((r) => r.delivered !== false).map((r) => ({ id: r.id, message: r.message, due: fmt(r.triggerTs), wentOff: fmt(r.firedTs), note: 'sent to the phone by the server (the Mac was away)' })),
-      missed: sent.filter((r) => r.delivered === false).map((r) => ({ id: r.id, message: r.message, due: fmt(r.triggerTs), why: `sending it failed${r.deliveryError ? ': ' + r.deliveryError : ''}` })),
+      wentOff: sent.filter((r) => r.firedBy === 'server').map((r) => ({ id: r.id, message: r.message, due: fmt(r.triggerTs), wentOff: fmt(r.firedTs), note: 'sent to the phone by the server (the Mac was away)' })),
+      missed: sent.filter((r) => r.firedBy === 'failed').map((r) => ({ id: r.id, message: r.message, due: fmt(r.triggerTs), why: `sending it failed${r.deliveryError ? ': ' + r.deliveryError : ''}` })),
     };
   }
 
