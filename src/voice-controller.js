@@ -97,6 +97,8 @@ async function storeMemory(text, _ollamaUrl, metadata = {}) {
 const SILENCE_MS = 2500;        // end the utterance after this much trailing quiet
 // A yes/no answer is short: end it after this much quiet (was 1.5 s; 9 Dec "still not fast").
 const GATE_END_PAUSE_MS = 900;
+// ...and never runs longer than this after he starts ("yes, book it, Hannibal" fits).
+const GATE_MAX_ANSWER_MS = 2200;
 const SILENCE_THRESH = 15;      // LEGACY fixed floor — kept for the confirm-gate path; the main
                                 // listen loop now calibrates a per-room floor (see below).
 const SPEECH_ONSET_SAMPLES = 3; // consecutive loud 100ms samples (~300ms) = real speech, not a blip
@@ -3868,6 +3870,10 @@ RULES:
         if (now - t0 > HARD_CAP_MS) { console.warn('[gate] answer capture hit the time cap'); endWhy = 'time cap'; stop(); return; }
         if (!heard) { if (now - t0 > windowMs) { endWhy = 'no speech'; stop(); } return; }  // no speech in window → NO
         if (now - lastLoud > GATE_END_PAUSE_MS) { endWhy = 'pause'; stop(); }  // trailing pause → answer done
+        // A yes/no is short. With people or a TV talking in the room the level
+        // never drops, so the clip ran on to 6 s, Whisper heard the room ("Hi,
+        // everyone.") instead of his "yes", and he had to say it again (9 Dec).
+        if (now - heardAt > GATE_MAX_ANSWER_MS) { endWhy = 'max length'; stop(); }
       }, 100);
     });
   }
