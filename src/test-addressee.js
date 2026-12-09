@@ -193,13 +193,76 @@ t('helpers: who it is said to, requests, the log line', () => {
 // he stopped, then ignored the line as "voice not sure". Now that line is for him.
 t('talked over him (barge-in stopped him) → answered, except in guest mode or from another voice', () => {
   const MIDV = { tag: 'unknown', score: 0.57, why: 'in between' };
-  const d = A.decide({ ...base, text: 'Try it again.', speaker: MIDV, interrupted: true, inConversation: true, lang: 'en' });
+  const d = A.decide({ ...base, text: 'Try it again.', speaker: FRED, interrupted: true, inConversation: true, lang: 'en' });
   assert.strictEqual(d.action, 'answer', JSON.stringify(d));
   assert.strictEqual(d.reason, 'talked over him');
+  // 9 Dec: an in-between voice talking over him no longer counts on its own (the TV did that).
+  assert.strictEqual(A.decide({ ...base, text: 'Try it again.', speaker: MIDV, interrupted: true, inConversation: true, lang: 'en' }).action, 'silent', 'in-between voice, talked over him');
   assert.strictEqual(A.decide({ ...base, text: 'Want me to go to...', speaker: FRED, interrupted: true, lang: 'en' }).action, 'answer');
   assert.strictEqual(A.decide({ ...base, text: 'Try it again.', speaker: MIDV, interrupted: true, guestMode: true, lang: 'en' }).action, 'silent', 'guest mode');
   assert.strictEqual(A.decide({ ...base, text: 'Platform thread open, not Chrome.', speaker: OTHER, interrupted: true, lang: 'en' }).action, 'silent', 'another voice');
   assert.strictEqual(A.decide({ ...base, text: 'Robert, try it again', speaker: FRED, interrupted: true, lang: 'en' }).action, 'silent', 'said to someone else');
+});
+
+// ── 9 Dec 2026: voice bands. The TV answered at 17:43 ("Happy 15th…", sim −0.04,
+// "short, not sure"). Below 0.20 = not Fred, 0.20-0.45 = only a short answer.
+const shortNS = (sim) => ({ tag: 'unknown', score: 0, why: 'short, not sure', sim });
+const little = (sim) => ({ tag: 'unknown', score: 0, why: 'little voice in clip, not sure', sim });
+const between = (sim) => ({ tag: 'unknown', score: 0.7, why: 'in between', sim });
+const fredAt = (sim) => ({ tag: 'fred', score: 0.93, sim });
+
+t('TV / background lines below 0.20 are dropped, even right after his question or over his voice', () => {
+  for (const [text, sp, o] of [
+    ["Happy 15th, I'm a quick one with you.", shortNS(-0.04), { interrupted: true }],
+    ["He's a great guy.", little(0.05), { interrupted: true, repliesToQuestion: true }],
+    ['Nothing.', shortNS(0.16), { repliesToQuestion: true }],
+    ['Will I help you?', little(0.07), { interrupted: true }],
+    ["Yeah, you know, hey, I'm sorry.", shortNS(-0.02), { interrupted: true, repliesToQuestion: true }],
+  ]) {
+    const d = A.decide({ ...base, text, speaker: sp, inConversation: true, lang: 'en', ...o });
+    assert.strictEqual(d.action, 'silent', text + ' ' + JSON.stringify(d));
+    assert.strictEqual(d.voiceBand, 'low');
+    assert.ok(/^dropped: not Fred's voice/.test(d.voiceRule), d.voiceRule);
+    assert.strictEqual(d.asFred, false);
+  }
+});
+
+t('…but his name or the wake word still gets a low voice through (and it needs a sure yes to act)', () => {
+  const d = A.decide({ ...base, text: 'Hannibal, do it.', speaker: little(0.15), mentionsName: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer');
+  assert.strictEqual(d.needsSureYes, true);
+  assert.strictEqual(A.decide({ ...base, text: 'what time is it', speaker: little(0.1), wake: true, lang: 'en' }).action, 'answer');
+});
+
+t("Fred's short answers in between (0.37-0.43) are kept as a reply to his question", () => {
+  for (const [text, sim] of [['Yes, send it.', 0.43], ['Yes, check.', 0.37], ['Yes.', 0.25], ['The second one.', 0.3], ['John.', 0.3]]) {
+    const d = A.decide({ ...base, text, speaker: between(sim), repliesToQuestion: true, lang: 'en' });
+    assert.strictEqual(d.action, 'answer', text + ' ' + JSON.stringify(d));
+    assert.ok(/^kept: in-between voice/.test(d.voiceRule), d.voiceRule);
+    assert.strictEqual(d.needsSureYes, true, 'it may answer, not start something by itself');
+  }
+});
+
+t('in between: never a new command, a long line, talked-over-him alone or a conversation line', () => {
+  const q = (text, o) => A.decide({ ...base, text, speaker: between(0.35), lang: 'en', ...o }).action;
+  assert.strictEqual(q('Delete the appointment with John.', { repliesToQuestion: true }), 'silent', 'new command');
+  assert.strictEqual(q('Send it to Robert and also book the table for tonight', { repliesToQuestion: true }), 'silent', 'long');
+  assert.strictEqual(q('Yes.', { interrupted: true }), 'silent', 'talked over him only');
+  assert.strictEqual(q('Do it.', { inConversation: true }), 'silent', 'conversation, no question');
+  assert.strictEqual(q('Yes.', { repliesToQuestion: true, guestMode: true }), 'silent', 'guest mode unchanged');
+});
+
+t("Fred's sure voice is unchanged; unmeasured short clips are unchanged; HANNIBAL_VOICE_RULE=0 = old rule", () => {
+  const d = A.decide({ ...base, text: 'Please delete the appointment with John.', speaker: fredAt(0.56), inConversation: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.needsSureYes, false);
+  assert.ok(/^kept: Fred's voice \(0\.56\)/.test(d.voiceRule), d.voiceRule);
+  assert.strictEqual(A.decide({ ...base, text: 'Yes.', speaker: SHORT, repliesToQuestion: true, lang: 'en' }).action, 'answer');
+  assert.strictEqual(A.decide({ ...base, text: 'Nothing.', speaker: shortNS(0.16), repliesToQuestion: true, lang: 'en', voiceRule: false }).action, 'answer');
+});
+
+t('short answer shapes', () => {
+  for (const x of ['Yes, send it.', 'No.', 'Ja, doe maar.', 'Oui.', 'Tomorrow at ten.', 'The first one.']) assert.ok(A.shortAnswer(x), x);
+  for (const x of ['Delete the appointment.', 'Send a mail to John', 'What time is it?', 'I want you to do the briefing in Claude please']) assert.ok(!A.shortAnswer(x), x);
 });
 
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
