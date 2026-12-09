@@ -48,11 +48,17 @@ function createVoiceIO({ send = () => {}, pref = null, onResumed = () => {}, spa
   const waiting = new Map();   // id → resolve
   let heardAt = 0;             // last time the helper reported his voice actually coming out
   let graceUntil = 0;          // a device change is being ridden out: the start watchdog waits
+  let engineOn = false;        // Apple's echo cancelling holds the Mac's mic (other recorders hear silence)
+  let engineOffWaiters = [];
 
   function onLine(line) {
     let j; try { j = JSON.parse(line); } catch (_) { return; }
     if (j.ev === 'level') { if (j.out > 0.0005) heardAt = Date.now(); send('vio:level', { mic: j.mic, out: j.out }); return; }
-    if (j.ev === 'engine') { log(j.on ? 'echo cancelling on (he is talking)' : 'echo cancelling off, mic handed back'); return; }
+    if (j.ev === 'engine') {
+      engineOn = !!j.on;
+      if (!engineOn) { const w = engineOffWaiters; engineOffWaiters = []; w.forEach((f) => f(true)); }
+      log(j.on ? 'echo cancelling on (he is talking)' : 'echo cancelling off, mic handed back'); return;
+    }
     if (j.ev === 'ready') { ready = true; failures = 0; log('ready (echo cancelling works here; it runs only while he talks)'); send('vio:ready', {}); return; }
     if (j.ev === 'done' || j.ev === 'clip') { const w = waiting.get(j.id); if (w) { waiting.delete(j.id); w(j); } return; }
     if (j.ev === 'error') { log('error:', j.error); if (j.id && waiting.has(j.id)) { const w = waiting.get(j.id); waiting.delete(j.id); w(j); } return; }
@@ -153,6 +159,19 @@ function createVoiceIO({ send = () => {}, pref = null, onResumed = () => {}, spa
   function stop() { cmd({ cmd: 'stop' }); }
   function warm() { if (ready) cmd({ cmd: 'warm' }); }
   function release() { if (ready) cmd({ cmd: 'release' }); }
+  // Release, and wait until the Mac's mic is really free again. The yes/no gate
+  // opened its own mic right after "book it?" while echo cancelling still held
+  // it, so Fred's quick "yes" was recorded as silence (9 Dec).
+  function releaseAndWait(timeoutMs = 2500) {
+    if (!ready || !engineOn) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const fin = (v) => { if (!done) { done = true; resolve(v); } };
+      engineOffWaiters.push(fin);
+      setTimeout(() => fin(false), timeoutMs);
+      cmd({ cmd: 'release' });
+    });
+  }
   function quit() { wanted = false; cmd({ cmd: 'quit' }); setTimeout(() => { try { child && child.kill(); } catch (_) {} }, 500); }
 
   function register(ipcMain) {
@@ -161,6 +180,7 @@ function createVoiceIO({ send = () => {}, pref = null, onResumed = () => {}, spa
     ipcMain.handle('vio:stop', () => { stop(); return { ok: true }; });
     ipcMain.handle('vio:warm', () => { warm(); return { ok: true }; });
     ipcMain.handle('vio:release', () => { release(); return { ok: true }; });
+    ipcMain.handle('vio:releaseWait', async (_e, ms) => ({ ok: await releaseAndWait(ms) }));
     ipcMain.handle('vio:clip', async (_e, ms) => clip(ms));
     ipcMain.handle('vio:speakers', async () => refreshSpeakers());
     ipcMain.handle('vio:pin', (_e, uid, name) => pin(uid, name));
@@ -191,7 +211,7 @@ function createVoiceIO({ send = () => {}, pref = null, onResumed = () => {}, spa
     return { ok: true, ...st };
   }
 
-  return { start, stop, warm, release, play, clip, quit, register, restart, refresh, status, refreshSpeakers, pin, _onLine: onLine, get ready() { return ready; } };
+  return { start, stop, warm, release, releaseAndWait, play, clip, quit, register, restart, refresh, status, refreshSpeakers, pin, _onLine: onLine, get ready() { return ready; }, get engineOn() { return engineOn; } };
 }
 
 module.exports = { createVoiceIO, build };

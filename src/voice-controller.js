@@ -3896,7 +3896,17 @@ RULES:
           emitModel('system');
           try { await speakLine(attempt === 1 ? "I didn't catch that. Yes or no?" : 'Sorry, once more: yes or no?'); } catch (_) {}
         }
-        await sleep(SETTLE_MS);            // let the TTS tail clear → clean audio for VAD
+        // Free the Mac's mic first: while Apple's echo cancelling still holds it,
+        // our own recorder hears silence, and Fred's quick "yes" right after the
+        // question was lost (9 Dec: first try always "silence"/garbage).
+        const freeT0 = performance.now();
+        if (vio && window.hannibal.vioReleaseWait) {
+          try {
+            const r = await window.hannibal.vioReleaseWait(2500);
+            console.warn(`[gate] mic free after ${Math.round(performance.now() - freeT0)} ms${r && r.ok ? '' : ' (timed out)'}`);
+          } catch (_) {}
+        }
+        await sleep(Math.max(0, SETTLE_MS - (performance.now() - freeT0)));   // let the TTS tail clear → clean audio for VAD
         if (decided) break;               // a click landed during the prompt/settle
         const heard = await recordConfirmation();
         if (decided) break;               // a click won during capture

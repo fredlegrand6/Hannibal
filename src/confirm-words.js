@@ -32,6 +32,8 @@
   const FILLER = [
     'please', 'thanks', 'thank you', 'hannibal', "that's fine", 'that is fine', 'fine', 'perfect', 'great', 'good', 'sure',
     'dank je', 'dank je wel', 'bedankt', 'merci', 'gracias', 'por favor', "s'il te plaît", 'alsjeblieft', 'now', 'nu',
+    // Whisper often adds "Hmm." for the room sound after a short answer (9 Dec: "Yes. Hmm.")
+    'hmm', 'mm', 'hm',
   ];
   const NO = [
     'no thanks', 'no thank you', 'no', 'nope', 'nah', 'no no', "don't", 'do not', 'stop', 'cancel', 'wait', 'hold on', 'hold up',
