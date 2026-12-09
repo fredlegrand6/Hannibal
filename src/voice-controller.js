@@ -3775,24 +3775,39 @@ RULES:
   let confirmCancel = null;
   async function recordConfirmation(windowMs = 8000) {
     setPhase('listening');
+    // Listen on the SAME always-open mic the normal turns use (the audio tap).
+    // A second, freshly opened mic stream came back empty right after Apple's
+    // echo cancelling let go of the mic (9 Dec: every gate answer was "" while
+    // normal lines were heard fine).
+    const useTap = !!(tap && tap.alive() && micStream);
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (e) { console.warn('[gate] mic unavailable', e); return null; }
+    if (useTap) stream = micStream;
+    else {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+      catch (e) { console.warn('[gate] mic unavailable', e); return null; }
+    }
+    console.warn(`[gate] listening on ${useTap ? 'the open mic (tap)' : 'a new mic stream'}`);
+    const gateMark = useTap ? tap.mark() : 0;
     const srcNode = audioCtx.createMediaStreamSource(stream);
     const analyser = audioCtx.createAnalyser(); analyser.fftSize = 512;
     srcNode.connect(analyser);
     const freq = new Uint8Array(analyser.frequencyBinCount);
     const localChunks = [];
-    const rec = new MediaRecorder(stream);
-    rec.ondataavailable = (e) => e.data.size && localChunks.push(e.data);
+    const rec = useTap ? null : new MediaRecorder(stream);
+    if (rec) rec.ondataavailable = (e) => e.data.size && localChunks.push(e.data);
     return await new Promise((resolve) => {
       let timer = null, settled = false;
-      const stop = () => { if (settled) return; settled = true; if (timer) clearInterval(timer); if (rec.state !== 'inactive') rec.stop(); };
-      confirmCancel = stop;   // a winning click can short-circuit the capture
-      rec.onstop = async () => {
+      const onStop = async () => {
         confirmCancel = null;
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(localChunks, { type: 'audio/webm' });
+        try { srcNode.disconnect(); } catch (_) {}
+        let blob;
+        if (useTap) {
+          const wav = tap.wav(gateMark, 0.3, 0);
+          blob = new Blob(wav ? [wav] : [], { type: 'audio/wav' });
+        } else {
+          stream.getTracks().forEach((t) => t.stop());
+          blob = new Blob(localChunks, { type: 'audio/webm' });
+        }
         if (!blob.size) { resolve(null); return; }
         // Same language rule as a normal turn (auto among his languages), so a
         // Dutch "ja" or a French "oui" isn't forced into English spelling.
@@ -3810,7 +3825,12 @@ RULES:
           resolve(fixTranscript(((j && j.transcript) || '').trim()));
         } catch (e) { console.warn('[gate] transcribe failed', e); resolve(null); }
       };
-      rec.start();
+      const stop = () => {
+        if (settled) return; settled = true; if (timer) clearInterval(timer);
+        if (rec) { if (rec.state !== 'inactive') rec.stop(); } else onStop();
+      };
+      confirmCancel = stop;   // a winning click can short-circuit the capture
+      if (rec) { rec.onstop = onStop; rec.start(); }
       // The same per-room floor the normal listening loop calibrated, not the old
       // fixed 15: in a room whose hum sits above 15 the answer never "ended" and
       // the gate hung for good. A hard cap makes sure it always ends.
