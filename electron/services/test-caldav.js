@@ -214,6 +214,43 @@ function fakeIcloud({ status = 207 } = {}) {
     } finally { global.fetch = realFetch; }
   });
 
+  await t('after a checked delete/move the Outlook copy follows at once: the desk asks the server to sync (9 Dec)', async () => {
+    const handlers = {};
+    const ipc = { handle: (ch, fn) => { handlers[ch] = fn; } };
+    const account = { get: async () => ({ kind: 'icloud', auth: 'Basic x', read: [{ url: 'https://c/werk/', name: 'Werk', writable: true }], write: { url: 'https://c/werk/', name: 'Werk' } }), forget: () => {} };
+    const obj = (uid, title) => `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTART:20991122T100000Z\r\nDTEND:20991122T110000Z\r\nSUMMARY:${title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+    const store = { '/werk/john.ics': obj('john', 'Appointment with John'), '/werk/lunch.ics': obj('lunch', 'Lunch') };
+    const realFetch = global.fetch;
+    global.fetch = async (url, o = {}) => {
+      const path = new URL(url).pathname;
+      if (!o.method || o.method === 'GET') return store[path] ? { ok: true, status: 200, headers: { get: () => '"e"' }, text: async () => store[path] } : { ok: false, status: 404, headers: { get: () => null }, text: async () => '' };
+      if (o.method === 'DELETE') delete store[path]; if (o.method === 'PUT') store[path] = o.body;
+      return { ok: true, status: 204, text: async () => '' };
+    };
+    let asked = 0;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      require('./info-handlers').registerInfo(ipc, { calendarAccount: account, python: 'python3', syncDelayMs: 5, onCalendarChange: async () => { asked++; return { ok: true }; } });
+      let r = await handlers['calendar:delete']({}, '/werk/john.ics', 'Lunch');
+      await wait(20);
+      assert.strictEqual(asked, 0, 'nothing changed: no sync');
+      r = await handlers['calendar:delete']({}, '/werk/john.ics', 'Appointment with John');
+      assert.ok(r.ok && r.verified, JSON.stringify(r));
+      await wait(20);
+      assert.strictEqual(asked, 1, 'deleted → the server syncs Outlook now');
+      r = await handlers['calendar:move']({}, '/werk/lunch.ics', '2099-11-23T15:00', undefined, 'Lunch');
+      assert.ok(r.ok && r.verified, JSON.stringify(r));
+      await wait(20);
+      assert.strictEqual(asked, 2, 'moved → synced too');
+      // The sync's own change (it calls the plain handler) never asks for another sync.
+      store['/werk/john.ics'] = obj('john', 'Appointment with John');
+      r = await handlers['calendar:delete'].raw({}, '/werk/john.ics', 'Appointment with John');
+      assert.ok(r.ok && r.verified, JSON.stringify(r));
+      await wait(20);
+      assert.strictEqual(asked, 2, 'sync-made change: no extra sync');
+    } finally { global.fetch = realFetch; }
+  });
+
   await t('repeating events: skip or move just one repeat, or delete the whole series, each checked after', async () => {
     const handlers = {};
     const ipc = { handle: (ch, fn) => { handlers[ch] = fn; } };

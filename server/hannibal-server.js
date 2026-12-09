@@ -457,7 +457,7 @@ if (process.env.BODY_LINK_TOKEN) {
         'reminders.cancelId': ({ id } = {}) => reminders.cancel(String(id || '')),
         'reminders.retime': ({ id, ts } = {}) => reminders.retime(String(id || ''), Number(ts)),
         // "Sync my calendars" at the desk: the sync lives here.
-        'calendar.sync': ({ what } = {}) => (info.calendarSync ? (what === 'status' ? info.calendarSync.status() : info.calendarSync.run()) : { ok: false, error: 'the calendar sync is switched off on the server (HANNIBAL_CAL_SYNC=0)' }),
+        'calendar.sync': ({ what, fresh } = {}) => (info.calendarSync ? (what === 'status' ? info.calendarSync.status() : info.calendarSync.run({ fresh: Boolean(fresh) })) : { ok: false, error: 'the calendar sync is switched off on the server (HANNIBAL_CAL_SYNC=0)' }),
       },
     });
   } catch (e) { console.warn('[body] link disabled:', e.message); hub = null; }
