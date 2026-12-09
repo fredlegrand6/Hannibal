@@ -66,7 +66,7 @@ const MODEL_JSON = {
   let prompts = [];
   let reply = MODEL_JSON;
   let clock = NOW;
-  const env = {};
+  const env = { HANNIBAL_REFLECT: '0' };
   const r = createReflector({
     dir, env, now: () => clock, tz: () => TZ, log: () => {},
     gather: async () => JSON.parse(JSON.stringify(INPUT)),
@@ -174,14 +174,14 @@ const MODEL_JSON = {
     assert.strictEqual(await late.tick({ force: true }), 'outside-hours');
   });
 
-  await t('schedule: off by default; on → once a night from 03:00 Fred time', async () => {
+  await t('schedule: on by default, HANNIBAL_REFLECT=0 off; once a night from 03:00 Fred time', async () => {
     let runs = 0;
-    const e = {};
+    const e = { HANNIBAL_REFLECT: '0' };
     let c = Date.UTC(2026, 11, 10, 1, 30);       // 02:30 Amsterdam
     const r3 = createReflector({ dir: tmp(), env: e, now: () => c, tz: () => TZ, log: () => {},
       gather: async () => INPUT, think: async () => { runs += 1; return { text: JSON.stringify(MODEL_JSON) }; } });
     assert.strictEqual(r3.tick(), 'disabled');
-    e.HANNIBAL_REFLECT = '1';
+    delete e.HANNIBAL_REFLECT;
     assert.strictEqual(r3.tick(), 'too-early');
     c = Date.UTC(2026, 11, 10, 2, 1);           // 03:01
     assert.strictEqual(r3.tick(), 'started');

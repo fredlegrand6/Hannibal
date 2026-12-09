@@ -3,7 +3,7 @@
 //
 // Two dials, kept apart on purpose:
 //   THINKING is all the way up: once a night (HANNIBAL_REFLECT_TIME, default
-//   03:00 Fred's time) and on "reflect now", Hannibal reads the last week of
+//   03:00 Fred's time; HANNIBAL_REFLECT=0 = off) and on "reflect now", Hannibal reads the last week of
 //   the diary, every thread with its steps, the saved facts, the next 7 days
 //   of calendar, reminders that fired or were missed, mail waiting on Fred,
 //   and his own earlier reflections. One deep model call (Opus, no tools)
@@ -390,8 +390,8 @@ function createReflector({
     return out;
   }
 
-  // The nightly schedule. Off until Fred has seen a dry run (HANNIBAL_REFLECT=1).
-  const enabled = () => on(env.HANNIBAL_REFLECT, false);
+  // The nightly schedule. On (Fred OK'd the dry run, 9 Dec); HANNIBAL_REFLECT=0 turns it off.
+  const enabled = () => on(env.HANNIBAL_REFLECT, true);
   function tick() {
     if (!enabled()) return 'disabled';
     const w = wall(now(), tz());

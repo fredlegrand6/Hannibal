@@ -217,7 +217,7 @@ ipc.handle('voice:dropouts', async (_e, hours) => {
 });
 
 // ── nightly reflection (services/reflection.js): Hannibal thinks, read-only ──
-// At HANNIBAL_REFLECT_TIME (03:00 Fred's time) once HANNIBAL_REFLECT=1, and on
+// At HANNIBAL_REFLECT_TIME (03:00 Fred's time; HANNIBAL_REFLECT=0 = off), and on
 // "reflect now". No tools in that call: it can only write text back.
 const { createReflector, makeGatherer, briefNote } = require(path.join(SERVICES, 'reflection'));
 const reflector = createReflector({
