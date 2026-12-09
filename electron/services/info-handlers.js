@@ -31,10 +31,10 @@ function registerInfo(ipcMain, opts = {}) {
   // Outlook copy follows straight away instead of at the next 5-minute sync
   // (9 Dec: a deleted appointment still showed in Outlook for 5 minutes).
   // Where the sync lives (the server) it runs here; the desk asks the server
-  // (opts.onCalendarChange). Changes the sync makes itself never trigger this.
+  // (opts.onCalendarChange). The sync itself calls the plain handlers (.raw), so its
+  // own changes never trigger this, while Fred's changes during a run still do.
   let syncTimer = null;
   const syncSoon = () => {
-    if (calendarSync && calendarSync.busy()) return;          // the sync's own change
     if (!calendarSync && typeof opts.onCalendarChange !== 'function') return;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
@@ -45,10 +45,14 @@ function registerInfo(ipcMain, opts = {}) {
     }, opts.syncDelayMs == null ? 1500 : opts.syncDelayMs);
     if (syncTimer.unref) syncTimer.unref();
   };
-  const withSync = (fn) => async (...args) => {
-    const out = await fn(...args);
-    if (out && out.ok && out.verified) syncSoon();
-    return out;
+  const withSync = (fn) => {
+    const wrapped = async (...args) => {
+      const out = await fn(...args);
+      if (out && out.ok && out.verified) syncSoon();
+      return out;
+    };
+    wrapped.raw = fn;
+    return wrapped;
   };
 // ── SYSTEM METRICS: ssh to GEX131, return a raw snapshot for the right-rail gauges.
 // One ssh round-trip returns four @@-delimited sections. CPU% and NET rate are
@@ -621,7 +625,7 @@ registerMicrosoft365(ipcMain, m365);
 // is set (the always-on server), so two places never sync at the same time.
 let calendarSync = null;
 if (opts.calendarSync) {
-  let ic = icloudAdapter({ fetchCalendar, calendarAccount, calendarMove: handlers['calendar:move'], calendarDelete: handlers['calendar:delete'], tz, env: opts.env || process.env, now: nowFn });
+  let ic = icloudAdapter({ fetchCalendar, calendarAccount, calendarMove: handlers['calendar:move'].raw, calendarDelete: handlers['calendar:delete'].raw, tz, env: opts.env || process.env, now: nowFn });
   let ol = outlookAdapter({ graph: outlook.graph, tz, myAddress: async () => { try { return (await outlook.whoAmI()).address; } catch (_) { return ''; } } });
   // scripts/m365.js sync-plan: everything read for real, nothing written.
   if (opts.calendarSync.plan) { ic = dryRun(ic, 'iCloud', opts.calendarSync.plan); ol = dryRun(ol, 'Outlook', opts.calendarSync.plan); }

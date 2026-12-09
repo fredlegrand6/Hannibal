@@ -242,6 +242,12 @@ function fakeIcloud({ status = 207 } = {}) {
       assert.ok(r.ok && r.verified, JSON.stringify(r));
       await wait(20);
       assert.strictEqual(asked, 2, 'moved → synced too');
+      // The sync's own change (it calls the plain handler) never asks for another sync.
+      store['/werk/john.ics'] = obj('john', 'Appointment with John');
+      r = await handlers['calendar:delete'].raw({}, '/werk/john.ics', 'Appointment with John');
+      assert.ok(r.ok && r.verified, JSON.stringify(r));
+      await wait(20);
+      assert.strictEqual(asked, 2, 'sync-made change: no extra sync');
     } finally { global.fetch = realFetch; }
   });
 
