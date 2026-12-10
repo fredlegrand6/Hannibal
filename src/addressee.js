@@ -218,9 +218,13 @@
     const sight = input.aloneOnCamera === true && mouthMoving !== false && faceFred !== false;
     const ctxMid = midSim != null && sameLang
       && (pending || reply || (input.inConversation && (mouthMoving === true || midSim >= num(input.voiceConv, VOICE_CONV))));
-    const ctxFred = rule && sight && !input.guestManual && !about
+    // A one-word "Yes." barely moves the lips (10 Dec 07:29: Fred's real yes
+    // measured 0.009 = "still"), so a still mouth doesn't veto a plain yes/no
+    // to his own question; it still vetoes conversation lines and names.
+    const sightYes = input.aloneOnCamera === true && faceFred !== false;
+    const ctxFred = rule && !input.guestManual && !about
       && !addressesSomeoneElse(text, input.people)
-      && (named || wake || ((pending || reply) && yesNo) || ctxMid);
+      && ((sight && (named || wake || ctxMid)) || (sightYes && (pending || reply) && yesNo));
     let spIn = sp;
     if (ctxFred && sp.tag !== 'fred') {
       spIn = { ...sp, tag: 'fred', why: 'alone on camera' };
@@ -230,8 +234,16 @@
     const midBand = rule && vb.band === 'mid';
     if (low || midBand) asFred = !!(named || wake);
     if (ctxFred) asFred = true;
+    // NAME, NO GUESTS (10 Dec 07:28): "Hannibal, yes." came in a 9 s clip that
+    // was mostly TV, so the voice said "other 0.99, sim 0.00" and the brain was
+    // told a guest said it: it refused to move Fred's reminder. With guest mode
+    // off (nobody else around), a line in his language that says his name / the
+    // wake word is Fred's, whatever the voice score on a TV-filled clip.
+    const nameNoGuest = rule && other && !ctxFred && !guestMode && sameLang && (named || wake)
+      && !about && !addressesSomeoneElse(text, input.people);
+    if (nameNoGuest) { spIn = { ...sp, tag: 'fred', why: 'his name, no guests around' }; asFred = true; }
     // From here the line counts as Fred's (score not held against it).
-    const otherV = other && !ctxFred;
+    const otherV = other && !ctxFred && !nameNoGuest;
     const fredV = fred || ctxFred;
 
     if (named) { score = 0.95; why.push('his name'); }
@@ -299,6 +311,7 @@
       const kept = action === 'answer';
       if (vb.band === 'fred') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred's voice (${f2(vb.sim != null ? vb.sim : null)})`;
       else if (vb.band === 'context') voiceRule = `${kept ? 'accepted' : 'not answered'}: camera shows Fred alone (${named ? 'his name' : wake ? 'wake word' : yesNo && (pending || reply) ? 'yes/no to his question' : 'in-between voice'}; voice ${sp.tag} ${f2(vb.sim)}${sightNote})`;
+      else if (vb.band === 'other' && nameNoGuest) voiceRule = `${kept ? 'accepted' : 'not answered'}: ${named ? 'his name' : 'wake word'}, no guests around, treated as Fred (voice other ${f2(vb.sim)}${input.seconds ? ` on a ${input.seconds}s clip` : ''})`;
       else if (vb.band === 'other') voiceRule = `${kept ? 'kept: his name' : 'dropped'}: another voice (${f2(vb.sim)})`;
       else if (vb.band === 'unmeasured') voiceRule = `${kept ? 'kept' : 'not answered'}: voice not measured (${sp.why || 'no score'}), old rule`;
       else voiceRule = `${kept ? 'kept' : 'dropped'}: ${vb.band === 'low' ? "not Fred's voice" : 'in-between voice'} (${f2(vb.sim)})${named ? ', his name' : wake ? ', wake word' : opened ? ', mic opened by hand' : guestMode ? ', guest mode rules' : ''}`;
@@ -317,7 +330,7 @@
     const guest = otherV && action === 'answer';
     const replyLanguage = guest && uttLang ? uttLang : convLang;
 
-    return { addressed, score, action, why: why.join(', '), reason, speaker: spIn.tag, speakerScore: ctxFred ? 0 : r2(Number(sp.score) || 0), asFred: asFred && !otherV, byContext: ctxFred, mouthMoving, faceFred, guest, guestMode, replyLanguage, lang: uttLang || null,
+    return { addressed, score, action, why: why.join(', '), reason, speaker: spIn.tag, speakerScore: ctxFred ? 0 : r2(Number(sp.score) || 0), asFred: asFred && !otherV, byContext: ctxFred, byName: nameNoGuest, mouthMoving, faceFred, guest, guestMode, replyLanguage, lang: uttLang || null,
       voiceBand: vb.band, sim: vb.sim, voiceRule, needsSureYes };
   }
 
@@ -333,6 +346,7 @@
   function whoNote(d) {
     if (!d) return '';
     const sp = d.byContext ? 'fred (alone on camera; the voice score on a short clip with the TV on means nothing)'
+      : d.byName ? 'fred (said your name, nobody else around; the voice score on a clip full of TV sound means nothing)'
       : d.speaker === 'fred' ? 'fred' : d.speaker === 'other' ? 'someone else (not Fred)' : 'unknown';
     let n = `\nWHO: speaker: ${sp}${d.speakerScore ? ` (${d.speakerScore.toFixed(2)})` : ''}, addressed: ${d.addressed} (${d.score.toFixed(2)}${d.why ? `; ${d.why}` : ''}).`;
     const L = NICE[d.replyLanguage] || 'English';

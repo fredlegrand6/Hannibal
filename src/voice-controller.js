@@ -570,7 +570,8 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // "no".' ended on a full stop, so Fred's "Yes." was not taken as a reply).
   // "Give it a minute" in the same line keeps the question open longer.
   let lastAssistantAsked = false, lastAskWaitMs = 0;
-  const ASKS_YES_NO = /\b(?:yes or no|"?yes"? or "?no"?|ja of nee|oui ou non|s[ií] o no)\b/i;
+  // Also "say \"yes\" and I'll move it", "just say yes", "shall I", "want me to" (10 Dec 07:28: no "?" in it).
+  const ASKS_YES_NO = /\b(?:yes or no|"?yes"? or "?no"?|ja of nee|oui ou non|s[ií] o no|say ["'\u201c\u2018]?yes|zeg ["'\u201c]?ja|dis ["'\u201c]?oui|shall i|should i|do you want me to|want me to|ok(?:ay)? to)\b/i;
   const ASKS_TO_WAIT = /\b(?:give it a (?:minute|moment|sec(?:ond)?)|let it run|wait (?:a|for a) (?:minute|moment|bit)|in a minute|after a minute|for a minute)\b/i;
   const emitAssistant = (text, done) => {
     if (done) {
@@ -3871,7 +3872,7 @@ RULES:
     if (!gateNeedsSure || cfg.voiceRule === false) return true;
     if (spk && spk.tag === 'fred') return true;
     // The camera sees only Fred (10 Dec): his "Yes." with the TV on scores like the TV.
-    if (aloneNow() && !guestManual() && sightFor(spk).mouthMoving !== false) return true;   // not if his mouth was still (the TV said it)
+    if (aloneNow() && !guestManual()) return true;   // a one-word yes barely moves the lips (10 Dec), so no mouth check here
     return !!(window.NameGate && window.NameGate.mentionsName(text));
   }
   // Every gate yes/no goes into who-said.log with its voice score (voice.who),
