@@ -203,7 +203,12 @@
     // 0.32 up (TV lines in this band went up to 0.30 on 10 Dec, all without a
     // question of his open). Never in another language than the conversation.
     const sameLang = !(uttLang && uttLang !== convLang && words(text).length >= 2);
-    const midSim = vb.band === 'mid' && vb.sim != null ? vb.sim : null;
+    // A line tagged "other" whose raw score is still in the in-between band
+    // ("Can you hear me?" at 0.25 on 10 Dec) is judged like an in-between line
+    // when the camera sees only Fred; below 0.20 it stays someone else.
+    const otherMid = vb.band === 'other' && vb.sim != null && input.aloneOnCamera === true
+      && vb.sim >= num(input.voiceLow, VOICE_LOW) && vb.sim < num(input.voiceFred, VOICE_FRED);
+    const midSim = (vb.band === 'mid' || otherMid) && vb.sim != null ? vb.sim : null;
     // Sight (step 2): his mouth moving while the words came in lowers the bar
     // for a conversation line to the whole in-between band; a still mouth or a
     // face that clearly isn't his switches "Fred by context" off (the TV talking
