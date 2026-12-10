@@ -697,6 +697,8 @@ ipcMain.handle('voice:config', () => ({
   bargeMinBar: Number(process.env.HANNIBAL_BARGE_BAR) || 0,   // mic level that counts as Fred talking (default 0.006)
   bargeMinSim: Number(process.env.HANNIBAL_BARGE_MIN_SIM) || 0.25,   // a voice under this (not Fred, no name/stop word) can't cut him off
   faceVeto: process.env.HANNIBAL_FACE_VETO === '1',
+  mouthEnd: process.env.HANNIBAL_MOUTH_END !== '0',   // end his turn when his mouth stops (camera, alone) — TV keeps the voice detector busy (10 Dec)
+  mouthEndMs: Number(process.env.HANNIBAL_MOUTH_END_MS || 1000),
   quickAnswer: process.env.HANNIBAL_QUICK_ANSWER !== '0',   // pick a plain yes/no to his question out of the open mic (10 Dec)   // face prints only log unless this is on (10 Dec)
   qdrantUrl: CONFIG.qdrantUrl,
   qdrantApiKey: process.env.QDRANT_API_KEY || '',   // Qdrant on GEX131 requires it (api-key header)
