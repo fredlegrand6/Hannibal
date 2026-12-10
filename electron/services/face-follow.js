@@ -154,6 +154,9 @@ function createFaceFollow({
   const bin = path.join(root, 'native', 'face-follow', 'face-follow');
   let child = null, ctl = null, sock = null, wanted = false, restartTimer = null;
   let seen = { faces: 0, bodies: 0, at: 0 };   // last frame: how many people the camera sees
+  // Who is talking, by sight (10 Dec): mouth movement + Fred's face prints.
+  const sight = require('./face-sight').createSight();
+  let faceJob = null;   // { resolve, timer } while "learn my face" / "forget my face" runs
 
   function send(cmds) {
     if (!sock || !cmds.length) return;
@@ -190,8 +193,13 @@ function createFaceFollow({
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         try {
           const j = JSON.parse(line);
+          if (j.learned != null || j.forgot != null || j.learnFailed != null) {   // answer to learn / forget
+            if (faceJob) { clearTimeout(faceJob.timer); faceJob.resolve(j); faceJob = null; }
+            continue;
+          }
           send(ctl.step(j.faces, Date.now(), j.bodies));
           seen = { faces: (j.faces || []).length, bodies: (j.bodies || []).length, at: Date.now() };
+          sight.see(j);
           const a = arrival.see((j.faces || []).length > 0 || (j.bodies || []).length > 0);
           if (a && onArrive) { log(`Fred is back after ${Math.round(a.awayMs / 60000)} min`); try { onArrive(a); } catch (_) {} }
         } catch (_) {}
@@ -222,10 +230,22 @@ function createFaceFollow({
   // someone else?"). null when the camera has not reported in the last 3 s.
   function people(now = Date.now()) {
     if (!child || now - seen.at > 3000) return null;
-    return { count: Math.max(seen.faces, seen.bodies), faces: seen.faces, bodies: seen.bodies, at: seen.at };
+    const st = sight.state(now) || {};
+    return { ...st, count: Math.max(seen.faces, seen.bodies), faces: seen.faces, bodies: seen.bodies, at: seen.at };
   }
 
-  return { start, stop, people, running: () => !!child };
+  // "Hannibal, learn my face" / "forget my face": the face finder takes a few
+  // face prints while only one face is in frame (native/face-follow).
+  function faceCommand(cmd, timeoutMs = 20000) {
+    if (!child) return Promise.resolve({ ok: false, error: 'the camera face finder is not running' });
+    if (faceJob) return Promise.resolve({ ok: false, error: 'already busy' });
+    return new Promise((resolve) => {
+      faceJob = { resolve: (j) => resolve({ ok: !j.learnFailed, ...j }), timer: setTimeout(() => { faceJob = null; resolve({ ok: false, error: 'timed out (is your face in the picture, alone?)' }); }, timeoutMs) };
+      try { child.stdin.write(`${cmd}\n`); } catch (e) { clearTimeout(faceJob.timer); faceJob = null; resolve({ ok: false, error: e.message }); }
+    });
+  }
+
+  return { start, stop, people, learnFace: () => faceCommand('learn'), forgetFace: () => faceCommand('forget'), running: () => !!child };
 }
 
 module.exports = { createFollowController, createFaceFollow, createArrivalWatch, greetingFor, DEFAULTS };

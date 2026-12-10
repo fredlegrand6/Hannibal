@@ -572,6 +572,8 @@ ipcMain.handle('voice:guest-mode', (_e, on) => {
     : 'Guest mode off: you answer Fred normally again. It stays off while the same guests are around; it can switch on by itself again later when a new voice is clearly heard.' };
 });
 ipcMain.handle('room:people', () => { try { return faceFollow.people(); } catch (_) { return null; } });
+ipcMain.handle('face:learn', () => faceFollow.learnFace());
+ipcMain.handle('face:forget', () => faceFollow.forgetFace());
 
 // System metrics, calendar, mail and web live in services/info-handlers.js
 // Place reminders ("when I get home / land in Ibiza / leave the office") live

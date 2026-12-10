@@ -853,6 +853,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   function decideWho(transcript, spk, uttCode, fromBarge, confidence, interrupted = false) {
     if (!window.Addressee || cfg.addressee === false) return null;
     const A = window.Addressee;
+    lastSight = null;
     const now = Date.now();
     const fu = Number(cfg.nameFollowUpMs) || 20000;
     // Fred asks for another reply language ("speak Dutch") — before deciding,
@@ -913,6 +914,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       // Fred by context (10 Dec): camera sees only him, not "demo mode" by hand.
       aloneOnCamera: aloneNow(),
       guestManual: guestManual(),
+      ...(lastSight = sightFor(spk)),
     });
     // The wake word lets ONE line through, not a whole conversation: the first
     // answered line uses it up, also when that line had his name in it.
@@ -932,21 +934,33 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   }
   // How many people besides Fred the camera saw a moment ago (refreshed in the background).
   let roomOthers = 0;
+  let lastSight = null;   // the camera's view of the line being decided (for the log)
   // The camera sees exactly one person (Fred) right now. Then a voice that is
   // not his is the TV / a video / a phone speaker, and his own short "Yes."
   // with the TV on counts as his (src/addressee.js, Fred by context, 10 Dec).
   // false when the camera is off, sees nobody, or sees more than one.
   let roomAlone = false;
+  // Sight (step 2): the last ~10 s of the main face's mouth opening + is it Fred's face.
+  let roomSight = null;
   setInterval(async () => {
-    try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; roomAlone = !!(p && p.count === 1); } catch (_) { roomOthers = 0; roomAlone = false; }
-  }, 1500);
+    try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; roomAlone = !!(p && p.count === 1); roomSight = p || null; } catch (_) { roomOthers = 0; roomAlone = false; roomSight = null; }
+  }, 700);
+  // While this line was said: his mouth (moving / still / can't say) and his face.
+  // The clip ended a moment ago (Whisper took ~1 s); spk.seconds = its length.
+  function sightFor(spk) {
+    if (cfg.fredBySight === false || !roomSight || !window.Addressee.mouthWindow) return { mouthMoving: null, faceFred: null };
+    const secs = Math.min(15, Math.max(1.2, Number(spk && spk.seconds) || 3));
+    const t1 = Date.now() - 300, t0 = t1 - (secs + 1.5) * 1000;
+    const mw = window.Addressee.mouthWindow(roomSight.mouth || [], t0, t1);
+    return { mouthMoving: mw.moving, mouthRange: mw.range, mouthFrames: mw.frames, faceFred: roomSight.fred == null ? null : roomSight.fred, faceDist: roomSight.faceDist };
+  }
   const aloneNow = () => cfg.fredByContext !== false && cfg.guestCamera !== false && roomAlone;
   const guestManual = () => { try { return !!(guestMode && guestMode.state().manual); } catch (_) { return false; } };
   // One line per heard utterance in who-said.log (tool voice.who): speaker
   // score, addressed score, language, guest mode, and why it was answered or not.
   function recordWho(text, d, spk, confidence) {
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand, alone: aloneNow() }) })
+      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand, alone: aloneNow(), mouth: lastSight && lastSight.mouthMoving, mouthRange: lastSight && lastSight.mouthRange, face: lastSight && lastSight.faceDist }) })
       .catch(() => {});
   }
   async function refreshSpeakerStatus() {
@@ -1347,6 +1361,24 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       const SENTENCES = /\b(?:with|using|by reading|read)\b.{0,10}\bsentences?\b|\bmet zinnen\b/;
       const FORGET = /\b(?:forget|delete|remove|wipe)\b.{0,10}\bmy voice(?:print)?\b|\bvergeet mijn stem\b|\boublie ma voix\b|\bolvida mi voz\b/;
       const WHO = /\bwho (?:did you|have you|was it you) (?:just )?hear(?:d)?\b|\bwho (?:was|is) (?:that )?talking\b|\b(?:voice|speaker) tags\b|\bdo you (?:know|recogni[sz]e) my voice\b|\bwhy did you (?:answer|reply to|respond to) that\b/;
+      // "Hannibal, learn my face" / "forget my face" (10 Dec): face prints for the camera.
+      const FACE_LEARN = /\b(?:learn|remember|memori[sz]e|recogni[sz]e|scan|record)\b.{0,15}\bmy face\b|\bleer mijn gezicht\b|\bapprends? mon visage\b|\baprende mi cara\b/;
+      const FACE_FORGET = /\b(?:forget|delete|remove|wipe)\b.{0,10}\bmy face\b|\bvergeet mijn gezicht\b|\boublie mon visage\b|\bolvida mi cara\b/;
+      if ((FACE_LEARN.test(v) || FACE_FORGET.test(v)) && window.hannibal.faceLearn) {
+        emitModel('system');
+        if (turnWho && !turnWho.asFred) { await speakLine('Only Fred can change that.'); startListening({ conversation: true }); return true; }
+        if (FACE_FORGET.test(v)) {
+          const r = await window.hannibal.faceForget().catch((e) => ({ ok: false, error: e.message }));
+          await speakLine(r && r.ok ? "Done, I've forgotten your face." : `That didn't work: ${(r && r.error) || 'no answer from the camera'}.`);
+        } else {
+          await speakLine('Look at the camera for a few seconds, on your own in the picture.');
+          const r = await window.hannibal.faceLearn().catch((e) => ({ ok: false, error: e.message }));
+          console.warn('[who] face learning:', JSON.stringify(r));
+          await speakLine(r && r.ok ? "Got it, I know your face now. When it's you talking at the desk, I'll see it." : `That didn't work: ${(r && (r.learnFailed || r.error)) || 'no answer from the camera'}. Say "Hannibal, learn my face" to try again.`);
+        }
+        startListening({ conversation: true });
+        return true;
+      }
       if (LEARN.test(v) || FORGET.test(v)) {
         if (turnWho && !turnWho.asFred) { emitModel('system'); await speakLine('Only Fred can change that.'); startListening({ conversation: true }); return true; }
         if (LEARN.test(v)) await startEnrolment({ add: speakerEnrolled && BETTER.test(v), again: AGAIN.test(v), mode: SENTENCES.test(v) ? 'sentences' : 'talk' }); else await forgetVoice();
@@ -3803,7 +3835,7 @@ RULES:
     if (!gateNeedsSure || cfg.voiceRule === false) return true;
     if (spk && spk.tag === 'fred') return true;
     // The camera sees only Fred (10 Dec): his "Yes." with the TV on scores like the TV.
-    if (aloneNow() && !guestManual()) return true;
+    if (aloneNow() && !guestManual() && sightFor(spk).mouthMoving !== false) return true;   // not if his mouth was still (the TV said it)
     return !!(window.NameGate && window.NameGate.mentionsName(text));
   }
   // Every gate yes/no goes into who-said.log with its voice score (voice.who),

@@ -34,6 +34,9 @@ contextBridge.exposeInMainWorld('hannibal', {
   // Who is talking: recent speaker tags · how many people the camera sees (null = no camera).
   voiceWho: (n) => ipcRenderer.invoke('voice:who', n),
   roomPeople: () => ipcRenderer.invoke('room:people'),
+  // "learn my face" / "forget my face" (native/face-follow face prints).
+  faceLearn: () => ipcRenderer.invoke('face:learn'),
+  faceForget: () => ipcRenderer.invoke('face:forget'),
   onPowerResume: (cb) => ipcRenderer.on('power:resume', (_e, m) => cb(m)),
   // Claude chat brain (runs in main; the API key never reaches the renderer).
   // payload: { system, context, user } · onToken(text) fires as the reply streams.
