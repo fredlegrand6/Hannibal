@@ -952,7 +952,10 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     const secs = Math.min(15, Math.max(1.2, Number(spk && spk.seconds) || 3));
     const t1 = Date.now() - 300, t0 = t1 - (secs + 1.5) * 1000;
     const mw = window.Addressee.mouthWindow(roomSight.mouth || [], t0, t1);
-    return { mouthMoving: mw.moving, mouthRange: mw.range, mouthFrames: mw.frames, faceFred: roomSight.fred == null ? null : roomSight.fred, faceDist: roomSight.faceDist };
+    // Face prints only LOG for now (10 Dec): right after "learn my face" (thr 0.24)
+    // Fred's own face measured 0.28-0.69, so a mismatch said "not Fred" to Fred.
+    // HANNIBAL_FACE_VETO=1 lets a clear mismatch count again.
+    return { mouthMoving: mw.moving, mouthRange: mw.range, mouthFrames: mw.frames, faceFred: cfg.faceVeto && roomSight.fred != null ? roomSight.fred : null, faceDist: roomSight.faceDist };
   }
   const aloneNow = () => cfg.fredByContext !== false && cfg.guestCamera !== false && roomAlone;
   const guestManual = () => { try { return !!(guestMode && guestMode.state().manual); } catch (_) { return false; } };
@@ -960,7 +963,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // score, addressed score, language, guest mode, and why it was answered or not.
   function recordWho(text, d, spk, confidence) {
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand, alone: aloneNow(), mouth: lastSight && lastSight.mouthMoving, mouthRange: lastSight && lastSight.mouthRange, face: lastSight && lastSight.faceDist }) })
+      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand, seconds: spk && spk.seconds, alone: aloneNow(), mouth: lastSight && lastSight.mouthMoving, mouthRange: lastSight && lastSight.mouthRange, face: lastSight && lastSight.faceDist }) })
       .catch(() => {});
   }
   async function refreshSpeakerStatus() {
@@ -2628,8 +2631,14 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       finally { bargeBusy--; }
       if (bargeSession !== session) return;            // already stopped (another check won, or he finished)
       // A clearly other voice (a guest, the TV) can't cut him off without his name.
-      const d = heardSpk && heardSpk.tag === 'other' && !(window.NameGate && window.NameGate.mentionsName(heard))
+      // Nor a voice far from his (under 0.25) unless it has his name or a stop
+      // word: the TV at 0.21 cut him off on 10 Dec ("Greg James, my friend…").
+      const named = window.NameGate && window.NameGate.mentionsName(heard);
+      const farVoice = heardSpk && heardSpk.tag !== 'fred' && heardSpk.sim != null && Number(heardSpk.sim) < (Number(cfg.bargeMinSim) || 0.25);
+      const d = heardSpk && heardSpk.tag === 'other' && !named
         ? { barge: false, why: `another voice (${heardSpk.sim})` }
+        : farVoice && !named && !B.isStop(heard, spokenRecent)
+        ? { barge: false, why: `voice far from Fred's (${heardSpk.sim}), no name or stop word` }
         : B.decide(heard, spokenRecent, { mentionsName: window.NameGate && window.NameGate.mentionsName, confidence: heardConf });
       console.warn(`[barge] heard ${JSON.stringify(heard)} → ${d.barge ? 'STOP' : 'keep talking'} (${d.why})`);
       if (!d.barge || phase !== 'speaking' || confirmInFlight) return;

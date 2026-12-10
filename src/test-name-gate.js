@@ -1,7 +1,8 @@
 // TEST — "Hannibal" as the wake word. Run: node src/test-name-gate.js
 'use strict';
 const assert = require('assert');
-const { decide, stripName, mentionsName } = require('./name-gate');
+const G = require('./name-gate');
+const { decide, stripName, mentionsName } = G;
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; console.log(`  ✓ ${name}`); } catch (e) { console.error(`  ✗ ${name}\n${e.stack}`); process.exitCode = 1; } };
 const NOW = 1_000_000;
@@ -58,6 +59,13 @@ t('Whisper\'s morning spellings count as his name', () => {
 
 t('gate off answers everything (old behaviour)', () => {
   assert.ok(decide('anything at all', { now: NOW, enabled: false }).answer);
+});
+
+t('10 Dec: a stretched vowel is still his name ("Haannibal, no.")', () => {
+  assert.ok(G.mentionsName('Haannibal, no.'));
+  assert.ok(G.mentionsName('Hannibaal, yes'));
+  assert.strictEqual(G.stripName('Haannibal, no.'), 'no.');
+  assert.ok(!G.mentionsName('Good morning, Robert.'));
 });
 
 console.log(`\n${n} passed`);

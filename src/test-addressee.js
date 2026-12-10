@@ -320,7 +320,7 @@ t('10 Dec: Fred by context needs the camera to see ONLY him, and not demo mode',
 });
 
 
-t('10 Dec step 1: in-between voice + camera sees only Fred = Fred (reply, answer, talked over him, conversation from 0.32)', () => {
+t('10 Dec step 1: in-between voice + camera sees only Fred = Fred (reply, answer, conversation from 0.32)', () => {
   const q = (text, sim, o) => A.decide({ ...base, aloneOnCamera: true, text, speaker: between(sim), lang: 'en', ...o });
   // "No, let's do it now." 0.39, conversation going → was dropped
   let d = q("No, let's do it now.", 0.39, { inConversation: true });
@@ -329,7 +329,8 @@ t('10 Dec step 1: in-between voice + camera sees only Fred = Fred (reply, answer
   // a longer reply / a new command in answer to his question
   assert.strictEqual(q('Move it to three and tell Robert about it please now', 0.35, { repliesToQuestion: true }).needsSureYes, false);
   assert.strictEqual(q('Move it to three and tell Robert about it please now', 0.35, { repliesToQuestion: true }).action, 'answer');
-  assert.strictEqual(q('Wait, I want the other one.', 0.28, { interrupted: true }).action, 'answer');
+  // talking over him in the in-between band is not enough (TV, 10 Dec 07:14: "Greg James, my friend, you're on the floor." 0.21)
+  assert.strictEqual(q("Greg James, my friend, you're on the floor.", 0.21, { interrupted: true, mouthMoving: true }).action, 'silent');
   // "Animal, let's get this test done. And let's fix you." 0.32 in guest mode (auto) → kept
   assert.strictEqual(q("Animal, let's get this test done. And let's fix you.", 0.32, { inConversation: true, guestMode: true }).action, 'answer');
 });

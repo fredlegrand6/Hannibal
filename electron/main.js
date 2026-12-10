@@ -693,6 +693,8 @@ ipcMain.handle('voice:config', () => ({
   nudgeIdleMs: (Number(process.env.HANNIBAL_NUDGE_IDLE_S) || 25) * 1000,   // quiet gap before a nudge
   bargeIn: process.env.HANNIBAL_BARGE_IN !== '0',   // talk over him to cut him off
   bargeMinBar: Number(process.env.HANNIBAL_BARGE_BAR) || 0,   // mic level that counts as Fred talking (default 0.006)
+  bargeMinSim: Number(process.env.HANNIBAL_BARGE_MIN_SIM) || 0.25,   // a voice under this (not Fred, no name/stop word) can't cut him off
+  faceVeto: process.env.HANNIBAL_FACE_VETO === '1',   // face prints only log unless this is on (10 Dec)
   qdrantUrl: CONFIG.qdrantUrl,
   qdrantApiKey: process.env.QDRANT_API_KEY || '',   // Qdrant on GEX131 requires it (api-key header)
   // Chat brain: Claude first (the key stays in main), Ollama on GEX131 as fallback.
