@@ -565,9 +565,20 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // fires a final done=true. Both are no-ops if the host didn't supply a handler.
   const emitUser = (text) => { try { onUser && onUser(text); } catch (_) {} };
   // His last finished line, so "is Fred answering my question?" can be told (src/addressee.js).
-  let lastAssistantAsked = false;
+  // A question = a "?" near the end of his line, or an "answer yes or no" ending
+  // (10 Dec 07:19: '…should I book a reminder…? Answer with a plain "yes" or
+  // "no".' ended on a full stop, so Fred's "Yes." was not taken as a reply).
+  // "Give it a minute" in the same line keeps the question open longer.
+  let lastAssistantAsked = false, lastAskWaitMs = 0;
+  const ASKS_YES_NO = /\b(?:yes or no|"?yes"? or "?no"?|ja of nee|oui ou non|s[ií] o no)\b/i;
+  const ASKS_TO_WAIT = /\b(?:give it a (?:minute|moment|sec(?:ond)?)|let it run|wait (?:a|for a) (?:minute|moment|bit)|in a minute|after a minute|for a minute)\b/i;
   const emitAssistant = (text, done) => {
-    if (done) lastAssistantAsked = /\?\s*["'”’)]?\s*$/.test(String(text || '').trim());
+    if (done) {
+      const t = String(text || '').trim();
+      lastAssistantAsked = /\?/.test(t.slice(-300)) || ASKS_YES_NO.test(t.slice(-200));
+      lastAskWaitMs = lastAssistantAsked && ASKS_TO_WAIT.test(t) ? 120000 : 0;
+      if (lastAssistantAsked) startQuickAnswer(t);
+    }
     try { onAssistant && onAssistant(text, done); } catch (_) {}
   };
   // names the backend driving the current turn (fast/heavy model, vision model, or
@@ -817,7 +828,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     if (confirmInFlight) { aborted = false; return; }
     // An autonomous line grabbed the mic (presence/care/reminder) — leave the
     // phase alone; that path will re-arm when it's done speaking.
-    if (aborted) { aborted = false; if (autonomousSpeaking) return; restOrRearm(); return; }
+    if (aborted) { aborted = false; if (autonomousSpeaking || quickTaking) return; restOrRearm(); return; }
     turnEndedAt = performance.now();   // for the "[timing]" log: you stop talking → his first word
     const blob = tapWav ? new Blob([tapWav], { type: 'audio/wav' }) : new Blob(chunks, { type: 'audio/webm' });
     if (!blob.size) { restOrRearm(); return; }
@@ -877,7 +888,11 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     const pending = !!(pendingConfirmation || teachState || confirmInFlight);
     // A direct reply: his last line was a question, and it ended a moment ago.
     const replyWin = Number(cfg.replyWindowMs) || 15000;
-    const repliesToQuestion = !!(lastAssistantAsked && lastSpokeAt && now - lastSpokeAt < replyWin);
+    // A plain yes/no keeps answering his question for up to 90 s (the TV kept
+    // the clip open 7-20 s on 10 Dec), longer when he asked Fred to wait.
+    const plainYesNo = ['yes', 'no'].includes(classifyConfirmation(transcript)) && transcript.trim().split(/\s+/).length <= 4;
+    const askAge = lastSpokeAt ? now - lastSpokeAt : Infinity;
+    const repliesToQuestion = !!(lastAssistantAsked && (askAge < replyWin || askAge < Math.max(lastAskWaitMs, plainYesNo ? 90000 : 0)));
     const lang = uttCode || LANG_CODE[detectLanguage(transcript)] || null;
     // TV / game audio: a short unsure fragment, a few words in another language,
     // or only noises. Dropped before anything else (always-listen only: when
@@ -3856,6 +3871,48 @@ RULES:
         addressed: 'yes', addressedScore: 0, action: 'gate', why: `yes/no step: ${verdict}`, reason: `gate ${verdict}${gateNeedsSure ? ' (needed his sure voice)' : ''}`,
         voiceRule: `gate ${verdict}: voice ${(spk && spk.tag) || 'unknown'}${sim != null ? ` (${sim})` : ''}${gateNeedsSure ? ', sure voice or name required' : ''}${aloneNow() ? ', alone on camera' : ''}`, alone: aloneNow() }) })
       .catch(() => {});
+  }
+
+  // QUICK ANSWER (10 Dec): after he asks a question, a plain "Yes." / "No."
+  // is picked out of the open mic by transcribing the last few seconds every
+  // ~1.2 s, like the yes/no step does — the TV keeps the normal clip open for
+  // 7-20 s, so the answer came 10 s late or was lost. The normal capture keeps
+  // running; the first one to catch the answer wins. Only while he is
+  // listening, for up to 90 s (2 min when he asked Fred to wait).
+  let quickSeq = 0, quickTaking = false;
+  async function startQuickAnswer(question) {
+    if (cfg.quickAnswer === false || !tap || !tap.ring) return;
+    const my = ++quickSeq;
+    const until = Date.now() + Math.max(90000, lastAskWaitMs);
+    const sr = tap.ring.sampleRate;
+    // Wait until he has finished speaking and the mic is open again.
+    for (let w = 0; my === quickSeq && w < 600 && (phase === 'speaking' || speaking || playingOne || speakQueue.length || chatTurnActive); w++) await new Promise((r) => setTimeout(r, 100));
+    const start = tap.mark();
+    while (my === quickSeq && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (my !== quickSeq || confirmInFlight || chatTurnActive || !tap.alive()) break;
+      if (phase !== 'listening') { if (phase === 'thinking' || phase === 'speaking') break; continue; }
+      const now = tap.mark();
+      const from = Math.max(start, now - Math.floor(3.5 * sr));
+      if (now - from < Math.floor(0.6 * sr)) continue;
+      let text = '', j = null;
+      try {
+        const r = await fetch(`${cfg.whisperUrl}/transcribe?language=${LANG_CODE[currentLanguage] || 'en'}&hint=${LANG_CODE[currentLanguage] || 'en'}&foreign=redo`, { method: 'POST', body: new Blob([tap.wav(from, 0, 0)], { type: 'audio/wav' }) });
+        j = await r.json();
+        text = fixTranscript(((j && j.transcript) || '').trim());
+      } catch (_) { continue; }
+      if (my !== quickSeq || phase !== 'listening' || confirmInFlight || chatTurnActive) break;
+      const v = text ? classifyConfirmation(text) : 'silence';
+      if ((v !== 'yes' && v !== 'no') || text.split(/\s+/).length > 4) continue;
+      quickSeq++;   // stop watching: this is the answer
+      console.warn(`[quick] heard ${JSON.stringify(text)} → ${v} (${j && j.speaker ? `voice ${j.speaker.tag} ${j.speaker.sim}` : 'no voice tag'})`);
+      quickTaking = true;   // the aborted capture must not re-open the mic over this turn
+      abortListening();
+      try { await transcribeAndRespond(null, text, (j && j.confidence) || null, { speaker: (j && j.speaker) || null, language: (j && j.language) || null }); }
+      catch (e) { console.warn('[quick] turn failed', e && e.message); }
+      finally { quickTaking = false; }
+      return;
+    }
   }
 
   // Listen for the yes/no on the open mic by TRANSCRIBING as we go, not by
