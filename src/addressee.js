@@ -109,6 +109,7 @@
   // ── Voice bands ──
   const VOICE_LOW = 0.2;
   const VOICE_FRED = 0.45;
+  const VOICE_CONV = 0.32;  // in-between + alone on camera: a conversation line counts from here (TV reached 0.30 on 10 Dec)
   // → 'fred' | 'other' | 'mid' | 'low' | 'unmeasured' (+ the similarity, if any)
   function voiceBand(sp, { low = VOICE_LOW, fred = VOICE_FRED, enrolled = true } = {}) {
     const sim = sp && sp.sim != null && Number.isFinite(Number(sp.sim)) ? Number(sp.sim) : null;
@@ -182,9 +183,18 @@
     // Not in "demo mode" by hand, not a line said to someone else, and a TV
     // line that is not a yes/no or has no name still goes by its voice score.
     const yesNo = YESNO_ONLY.test(String(text).trim().replace(/^[\s.,!?…"'-]+/, '').replace(/^(?:uh|um|uhm|eh|ehm|oh|ah|well|so)[\s,.]+/i, '')) && words(text).length <= 4;
+    // In-between voice (0.20-0.45, "unknown") with the camera seeing only Fred
+    // (10 Dec, Fred's brief "recognise me by sight"): it counts as Fred for a
+    // reply / an answer / talking over him, and in a running conversation from
+    // 0.32 up (TV lines in this band went up to 0.30 on 10 Dec, all without a
+    // question of his open). Never in another language than the conversation.
+    const sameLang = !(uttLang && uttLang !== convLang && words(text).length >= 2);
+    const midSim = vb.band === 'mid' && vb.sim != null ? vb.sim : null;
+    const ctxMid = midSim != null && sameLang
+      && (pending || reply || !!input.interrupted || (input.inConversation && midSim >= num(input.voiceConv, VOICE_CONV)));
     const ctxFred = rule && input.aloneOnCamera === true && !input.guestManual && !about
       && !addressesSomeoneElse(text, input.people)
-      && (named || wake || ((pending || reply) && yesNo));
+      && (named || wake || ((pending || reply) && yesNo) || ctxMid);
     let spIn = sp;
     if (ctxFred && sp.tag !== 'fred') {
       spIn = { ...sp, tag: 'fred', why: 'alone on camera' };
@@ -249,7 +259,7 @@
         action = 'answer';
         reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : reply ? 'reply to his question' : 'talked over him');
       }
-    } else if (input.inConversation && !guestMode && !about && !switched && !(Number(input.othersInFrame) > 0)
+    } else if (input.inConversation && (!guestMode || ctxFred) && !about && !switched && !(Number(input.othersInFrame) > 0)
                && fredV) {
       // Fred alone with him (no guest mode, nobody else on camera), a
       // conversation going: no "Hannibal" needed for every line (Fred, 2 Dec:
@@ -261,7 +271,7 @@
     if (!voiceRule && rule) {
       const kept = action === 'answer';
       if (vb.band === 'fred') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred's voice (${f2(vb.sim != null ? vb.sim : null)})`;
-      else if (vb.band === 'context') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred by context (alone on camera, ${named ? 'his name' : wake ? 'wake word' : 'yes/no to his question'}; short-clip voice ${sp.tag} ${f2(vb.sim)})`;
+      else if (vb.band === 'context') voiceRule = `${kept ? 'accepted' : 'not answered'}: camera shows Fred alone (${named ? 'his name' : wake ? 'wake word' : yesNo && (pending || reply) ? 'yes/no to his question' : 'in-between voice'}; voice ${sp.tag} ${f2(vb.sim)})`;
       else if (vb.band === 'other') voiceRule = `${kept ? 'kept: his name' : 'dropped'}: another voice (${f2(vb.sim)})`;
       else if (vb.band === 'unmeasured') voiceRule = `${kept ? 'kept' : 'not answered'}: voice not measured (${sp.why || 'no score'}), old rule`;
       else voiceRule = `${kept ? 'kept' : 'dropped'}: ${vb.band === 'low' ? "not Fred's voice" : 'in-between voice'} (${f2(vb.sim)})${named ? ', his name' : wake ? ', wake word' : opened ? ', mic opened by hand' : guestMode ? ', guest mode rules' : ''}`;

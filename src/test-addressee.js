@@ -276,7 +276,7 @@ t("10 Dec: Fred's own short yes with the TV on is his when the camera sees only 
   let d = A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.12), repliesToQuestion: true, guestMode: true, lang: 'en' });
   assert.strictEqual(d.action, 'answer', JSON.stringify(d));
   assert.strictEqual(d.speaker, 'fred'); assert.strictEqual(d.needsSureYes, false); assert.strictEqual(d.asFred, true);
-  assert.ok(/Fred by context/.test(d.voiceRule), d.voiceRule);
+  assert.ok(/^accepted: camera shows Fred alone \(yes\/no to his question/.test(d.voiceRule), d.voiceRule);
   assert.ok(!/someone else/.test(A.whoNote(d)) && /fred \(alone on camera/.test(A.whoNote(d)), A.whoNote(d));
   // 05:42:53 "Yes." sim 0.23: kept before, but needsSureYes made the brain refuse
   d = A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.23), repliesToQuestion: true, lang: 'en' });
@@ -317,6 +317,36 @@ t('10 Dec: Fred by context needs the camera to see ONLY him, and not demo mode',
   const r = A.decide({ ...base, ...alone, text: 'Robert, yes.', speaker: shortNS(0.12), repliesToQuestion: true, lang: 'en' });
   assert.strictEqual(r.action, 'silent', 'said to Robert');
   assert.strictEqual(A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.12), repliesToQuestion: true, lang: 'en', voiceRule: false }).byContext, false, 'HANNIBAL_VOICE_RULE=0 = old rule');
+});
+
+
+t('10 Dec step 1: in-between voice + camera sees only Fred = Fred (reply, answer, talked over him, conversation from 0.32)', () => {
+  const q = (text, sim, o) => A.decide({ ...base, aloneOnCamera: true, text, speaker: between(sim), lang: 'en', ...o });
+  // "No, let's do it now." 0.39, conversation going → was dropped
+  let d = q("No, let's do it now.", 0.39, { inConversation: true });
+  assert.strictEqual(d.action, 'answer', JSON.stringify(d)); assert.strictEqual(d.needsSureYes, false); assert.strictEqual(d.speaker, 'fred');
+  assert.ok(/^accepted: camera shows Fred alone \(in-between voice/.test(d.voiceRule), d.voiceRule);
+  // a longer reply / a new command in answer to his question
+  assert.strictEqual(q('Move it to three and tell Robert about it please now', 0.35, { repliesToQuestion: true }).needsSureYes, false);
+  assert.strictEqual(q('Move it to three and tell Robert about it please now', 0.35, { repliesToQuestion: true }).action, 'answer');
+  assert.strictEqual(q('Wait, I want the other one.', 0.28, { interrupted: true }).action, 'answer');
+  // "Animal, let's get this test done. And let's fix you." 0.32 in guest mode (auto) → kept
+  assert.strictEqual(q("Animal, let's get this test done. And let's fix you.", 0.32, { inConversation: true, guestMode: true }).action, 'answer');
+});
+
+t('10 Dec step 1: TV in the in-between band stays out', () => {
+  const q = (text, sim, o) => A.decide({ ...base, aloneOnCamera: true, text, speaker: between(sim), lang: 'en', ...o });
+  // no question of his, no conversation: silent (real TV lines 0.21-0.30)
+  assert.strictEqual(q("I've never robbed a month for a pound.", 0.3).action, 'silent');
+  assert.strictEqual(q('Amen. You have inspired me to come back.', 0.27).action, 'silent');
+  // conversation going but under 0.32: silent
+  assert.strictEqual(q('Who think clearly when everyone else cracks.', 0.21, { inConversation: true }).action, 'silent');
+  // TV tagged "other" in 0.2-0.25 is not in-between: silent
+  assert.strictEqual(A.decide({ ...base, aloneOnCamera: true, text: 'I was on holiday in Thailand.', speaker: { tag: 'other', score: 0.8, sim: 0.23 }, inConversation: true, lang: 'en' }).action, 'silent');
+  // another language than the conversation, or demo mode by hand, or nobody alone: voice rules
+  assert.strictEqual(q('Ze zijn wel heel groot, maar ik ben niet bang.', 0.35, { inConversation: true, lang: 'nl' }).action, 'silent');
+  assert.strictEqual(q("No, let's do it now.", 0.39, { inConversation: true, guestMode: true, guestManual: true }).action, 'silent');
+  assert.strictEqual(A.decide({ ...base, text: "No, let's do it now.", speaker: between(0.39), inConversation: true, lang: 'en' }).action, 'silent');
 });
 
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
