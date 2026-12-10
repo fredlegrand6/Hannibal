@@ -861,7 +861,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
     if (nextLang !== replyLanguage) { console.log(`[lang] reply language ${replyLanguage} → ${nextLang} (Fred asked)`); replyLanguage = nextLang; }
     // Guest mode: a second voice (or someone else on camera) turns it on.
     if (guestMode) {
-      const ev = guestMode.observe({ speaker: spk && spk.tag, seconds: spk && spk.seconds, text: transcript, othersInFrame: cfg.guestCamera === false ? 0 : roomOthers, now });
+      const ev = guestMode.observe({ speaker: spk && spk.tag, seconds: spk && spk.seconds, text: transcript, othersInFrame: cfg.guestCamera === false ? 0 : roomOthers, aloneOnCamera: aloneNow(), now });
       if (ev) console.warn(`[who] guest mode ${ev}${ev === 'on' ? ` (${guestMode.state(now).why}): only "Hannibal", the wake word or a reply to my question now` : ' (only Fred for a while, or the time limit)'}`);
       if (ev) reportGuest(now);
     }
@@ -910,6 +910,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       voiceRule: cfg.voiceRule !== false,
       voiceLow: cfg.voiceLow,
       voiceFred: cfg.voiceFred,
+      // Fred by context (10 Dec): camera sees only him, not "demo mode" by hand.
+      aloneOnCamera: aloneNow(),
+      guestManual: guestManual(),
     });
     // The wake word lets ONE line through, not a whole conversation: the first
     // answered line uses it up, also when that line had his name in it.
@@ -929,14 +932,21 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   }
   // How many people besides Fred the camera saw a moment ago (refreshed in the background).
   let roomOthers = 0;
+  // The camera sees exactly one person (Fred) right now. Then a voice that is
+  // not his is the TV / a video / a phone speaker, and his own short "Yes."
+  // with the TV on counts as his (src/addressee.js, Fred by context, 10 Dec).
+  // false when the camera is off, sees nobody, or sees more than one.
+  let roomAlone = false;
   setInterval(async () => {
-    try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; } catch (_) { roomOthers = 0; }
+    try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; roomAlone = !!(p && p.count === 1); } catch (_) { roomOthers = 0; roomAlone = false; }
   }, 1500);
+  const aloneNow = () => cfg.fredByContext !== false && cfg.guestCamera !== false && roomAlone;
+  const guestManual = () => { try { return !!(guestMode && guestMode.state().manual); } catch (_) { return false; } };
   // One line per heard utterance in who-said.log (tool voice.who): speaker
   // score, addressed score, language, guest mode, and why it was answered or not.
   function recordWho(text, d, spk, confidence) {
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand }) })
+      body: JSON.stringify({ text, speaker: d.speaker, speakerScore: d.speakerScore, sim: spk && spk.sim, speakerWhy: spk && spk.why, addressed: d.addressed, addressedScore: d.score, action: d.action, why: d.why, reason: d.reason, confidence, guestMode: !!d.guestMode, lang: d.lang && (window.Addressee.CODE[d.lang] || d.lang), voiceRule: d.voiceRule, voiceBand: d.voiceBand, alone: aloneNow() }) })
       .catch(() => {});
   }
   async function refreshSpeakerStatus() {
@@ -3792,6 +3802,8 @@ RULES:
   function sureYes(text, spk) {
     if (!gateNeedsSure || cfg.voiceRule === false) return true;
     if (spk && spk.tag === 'fred') return true;
+    // The camera sees only Fred (10 Dec): his "Yes." with the TV on scores like the TV.
+    if (aloneNow() && !guestManual()) return true;
     return !!(window.NameGate && window.NameGate.mentionsName(text));
   }
   // Every gate yes/no goes into who-said.log with its voice score (voice.who),
@@ -3801,7 +3813,7 @@ RULES:
     fetch(`${cfg.whisperUrl}/speaker/log`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, speaker: (spk && spk.tag) || 'unknown', speakerScore: Number(spk && spk.score) || 0, sim, speakerWhy: spk && spk.why,
         addressed: 'yes', addressedScore: 0, action: 'gate', why: `yes/no step: ${verdict}`, reason: `gate ${verdict}${gateNeedsSure ? ' (needed his sure voice)' : ''}`,
-        voiceRule: `gate ${verdict}: voice ${(spk && spk.tag) || 'unknown'}${sim != null ? ` (${sim})` : ''}${gateNeedsSure ? ', sure voice or name required' : ''}` }) })
+        voiceRule: `gate ${verdict}: voice ${(spk && spk.tag) || 'unknown'}${sim != null ? ` (${sim})` : ''}${gateNeedsSure ? ', sure voice or name required' : ''}${aloneNow() ? ', alone on camera' : ''}`, alone: aloneNow() }) })
       .catch(() => {});
   }
 
@@ -3833,7 +3845,8 @@ RULES:
       if (cancelled) break;
       // Only while guest mode is on can another voice not answer for Fred: a
       // 4 s clip with music in it tags "other" even with his "yes" inside.
-      const otherVoice = guestOn() && spk && spk.tag === 'other';
+      // Not while the camera sees only Fred: then "other" is the TV in the clip.
+      const otherVoice = guestOn() && spk && spk.tag === 'other' && !(aloneNow() && !guestManual());
       let verdict = text && !otherVoice ? classifyConfirmation(text) : 'silence';
       // The line that started this action was not clearly Fred's voice (9 Dec):
       // then the yes must be his sure voice, or carry his name ("Hannibal, yes").

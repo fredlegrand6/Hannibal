@@ -351,6 +351,7 @@ function createSpeakerId({
     if (d.heardAs) e.heardAs = clean(d.heardAs, 20);
     if (d.voiceRule) e.voiceRule = clean(d.voiceRule, 160);   // why kept / dropped under the voice bands (9 Dec)
     if (d.voiceBand) e.voiceBand = clean(d.voiceBand, 12);
+    if (d.alone != null) e.alone = !!d.alone;   // camera saw only Fred (Fred by context, 10 Dec)
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
       fs.appendFileSync(logFile, JSON.stringify(e) + '\n');
