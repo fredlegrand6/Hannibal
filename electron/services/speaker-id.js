@@ -352,6 +352,9 @@ function createSpeakerId({
     if (d.voiceRule) e.voiceRule = clean(d.voiceRule, 160);   // why kept / dropped under the voice bands (9 Dec)
     if (d.voiceBand) e.voiceBand = clean(d.voiceBand, 12);
     if (d.alone != null) e.alone = !!d.alone;   // camera saw only Fred (Fred by context, 10 Dec)
+    if (d.mouth != null) e.mouth = d.mouth === true ? 'moving' : d.mouth === false ? 'still' : String(d.mouth).slice(0, 8);   // his mouth while the line was said
+    if (Number.isFinite(Number(d.mouthRange)) && d.mouthRange != null) e.mouthRange = Number(d.mouthRange);
+    if (Number.isFinite(Number(d.face)) && d.face != null) e.face = Number(d.face);   // distance to his face prints
     try {
       fs.mkdirSync(path.dirname(logFile), { recursive: true });
       fs.appendFileSync(logFile, JSON.stringify(e) + '\n');

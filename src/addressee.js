@@ -138,6 +138,19 @@
     if (/\?\s*$/.test(t)) return false;           // a question back is not an answer
     return n <= 4;                               // a name, a time, a choice
   }
+  // ── Mouth (10 Dec, "recognise me by sight"): the face finder measures how far
+  // the main face's mouth is open (share of face height), ~6 times a second.
+  // While the words came in: a spread ≥ MOUTH_MOVING = talking, under
+  // MOUTH_STILL = still the whole time (the TV talking, not him), else / too
+  // few frames = can't say. samples: [[atMs, open], ...] → { moving, frames, range }
+  const MOUTH_MOVING = 0.035, MOUTH_STILL = 0.015, MOUTH_MIN_FRAMES = 4;
+  function mouthWindow(samples, t0, t1, { moving = MOUTH_MOVING, still = MOUTH_STILL, minFrames = MOUTH_MIN_FRAMES } = {}) {
+    const xs = (samples || []).filter((x) => x && x[0] >= t0 && x[0] <= t1 && Number.isFinite(Number(x[1]))).map((x) => Number(x[1]));
+    if (xs.length < minFrames) return { moving: null, frames: xs.length, range: null };
+    const range = Math.max(...xs) - Math.min(...xs);
+    const r = Math.round(range * 1000) / 1000;
+    return { moving: range >= moving ? true : range < still ? false : null, frames: xs.length, range: r };
+  }
   const f2 = (x) => (x == null ? '?' : (Math.round(x * 100) / 100).toFixed(2));
 
   // The decision for one heard line.
@@ -190,9 +203,16 @@
     // question of his open). Never in another language than the conversation.
     const sameLang = !(uttLang && uttLang !== convLang && words(text).length >= 2);
     const midSim = vb.band === 'mid' && vb.sim != null ? vb.sim : null;
+    // Sight (step 2): his mouth moving while the words came in lowers the bar
+    // for a conversation line to the whole in-between band; a still mouth or a
+    // face that clearly isn't his switches "Fred by context" off (the TV talking
+    // while he sits there, or someone else alone at the desk).
+    const mouthMoving = input.mouthMoving === true ? true : input.mouthMoving === false ? false : null;
+    const faceFred = input.faceFred === true ? true : input.faceFred === false ? false : null;
+    const sight = input.aloneOnCamera === true && mouthMoving !== false && faceFred !== false;
     const ctxMid = midSim != null && sameLang
-      && (pending || reply || !!input.interrupted || (input.inConversation && midSim >= num(input.voiceConv, VOICE_CONV)));
-    const ctxFred = rule && input.aloneOnCamera === true && !input.guestManual && !about
+      && (pending || reply || !!input.interrupted || (input.inConversation && (mouthMoving === true || midSim >= num(input.voiceConv, VOICE_CONV))));
+    const ctxFred = rule && sight && !input.guestManual && !about
       && !addressesSomeoneElse(text, input.people)
       && (named || wake || ((pending || reply) && yesNo) || ctxMid);
     let spIn = sp;
@@ -268,13 +288,19 @@
       action = 'answer'; reason = 'conversation going, Fred alone';
     } else reason = about ? `${g}talks about him, not to him` : `${g}no name, not a reply to his question`;
     if (guestMode) why.push('guest mode');
+    const sightNote = `${mouthMoving === true ? ', mouth moving' : ''}${faceFred === true ? `, face ${f2(input.faceDist)}` : ''}`;
     if (!voiceRule && rule) {
       const kept = action === 'answer';
       if (vb.band === 'fred') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred's voice (${f2(vb.sim != null ? vb.sim : null)})`;
-      else if (vb.band === 'context') voiceRule = `${kept ? 'accepted' : 'not answered'}: camera shows Fred alone (${named ? 'his name' : wake ? 'wake word' : yesNo && (pending || reply) ? 'yes/no to his question' : 'in-between voice'}; voice ${sp.tag} ${f2(vb.sim)})`;
+      else if (vb.band === 'context') voiceRule = `${kept ? 'accepted' : 'not answered'}: camera shows Fred alone (${named ? 'his name' : wake ? 'wake word' : yesNo && (pending || reply) ? 'yes/no to his question' : 'in-between voice'}; voice ${sp.tag} ${f2(vb.sim)}${sightNote})`;
       else if (vb.band === 'other') voiceRule = `${kept ? 'kept: his name' : 'dropped'}: another voice (${f2(vb.sim)})`;
       else if (vb.band === 'unmeasured') voiceRule = `${kept ? 'kept' : 'not answered'}: voice not measured (${sp.why || 'no score'}), old rule`;
       else voiceRule = `${kept ? 'kept' : 'dropped'}: ${vb.band === 'low' ? "not Fred's voice" : 'in-between voice'} (${f2(vb.sim)})${named ? ', his name' : wake ? ', wake word' : opened ? ', mic opened by hand' : guestMode ? ', guest mode rules' : ''}`;
+    }
+    // The camera saw him alone, but his mouth was still / the face was not his:
+    // say so, so voice.who shows why the camera did not help.
+    if (rule && input.aloneOnCamera === true && !sight) {
+      voiceRule += ` · camera: ${faceFred === false ? `a face that is not Fred's (${f2(input.faceDist)})` : "Fred's mouth still while this was said, not him"}`;
     }
     // Starting something (send / delete / book) from this line needs Fred's
     // sure voice at the yes/no step, or "Hannibal, yes".
@@ -285,7 +311,7 @@
     const guest = otherV && action === 'answer';
     const replyLanguage = guest && uttLang ? uttLang : convLang;
 
-    return { addressed, score, action, why: why.join(', '), reason, speaker: spIn.tag, speakerScore: ctxFred ? 0 : r2(Number(sp.score) || 0), asFred: asFred && !otherV, byContext: ctxFred, guest, guestMode, replyLanguage, lang: uttLang || null,
+    return { addressed, score, action, why: why.join(', '), reason, speaker: spIn.tag, speakerScore: ctxFred ? 0 : r2(Number(sp.score) || 0), asFred: asFred && !otherV, byContext: ctxFred, mouthMoving, faceFred, guest, guestMode, replyLanguage, lang: uttLang || null,
       voiceBand: vb.band, sim: vb.sim, voiceRule, needsSureYes };
   }
 
@@ -317,7 +343,7 @@
     return `speaker: ${d.speaker} (${(d.speakerScore || 0).toFixed(2)}), addressed: ${d.addressed} (${d.score.toFixed(2)}) → ${d.action}${d.why ? ` [${d.why}]` : ''}${d.guestMode ? ' {guest mode}' : ''}`;
   }
 
-  const api = { decide, voiceBand, shortAnswer, VOICE_LOW, VOICE_FRED, whoNote, tagLine, languageRequest, nextReplyLanguage, looksLikeRequest, addressesSomeoneElse, talksAboutHim, CODE, FROM_CODE };
+  const api = { decide, voiceBand, shortAnswer, mouthWindow, MOUTH_MOVING, MOUTH_STILL, MOUTH_MIN_FRAMES, VOICE_LOW, VOICE_FRED, whoNote, tagLine, languageRequest, nextReplyLanguage, looksLikeRequest, addressesSomeoneElse, talksAboutHim, CODE, FROM_CODE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Addressee = api;
 })(typeof window !== 'undefined' ? window : globalThis);

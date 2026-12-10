@@ -349,5 +349,37 @@ t('10 Dec step 1: TV in the in-between band stays out', () => {
   assert.strictEqual(A.decide({ ...base, text: "No, let's do it now.", speaker: between(0.39), inConversation: true, lang: 'en' }).action, 'silent');
 });
 
+
+t('10 Dec step 2: mouth and face from the camera', () => {
+  const q = (text, speaker, o) => A.decide({ ...base, aloneOnCamera: true, text, speaker, lang: 'en', ...o });
+  // his mouth moving: a conversation line counts in the whole in-between band
+  let d = q('Open Claude.', between(0.28), { inConversation: true, mouthMoving: true });
+  assert.strictEqual(d.action, 'answer'); assert.ok(/mouth moving/.test(d.voiceRule), d.voiceRule);
+  assert.strictEqual(q('Open Claude.', between(0.28), { inConversation: true }).action, 'silent', 'without the mouth: from 0.32');
+  // a still mouth: the TV, even a plain yes in his reply window
+  d = q('Yes.', shortNS(0.12), { repliesToQuestion: true, mouthMoving: false });
+  assert.strictEqual(d.action, 'silent'); assert.ok(/mouth still/.test(d.voiceRule), d.voiceRule);
+  // ...but his sure voice is still his (the mouth only takes away the camera help)
+  assert.strictEqual(q('Yes, let us test it.', fredAt(0.51), { inConversation: true, mouthMoving: false }).action, 'answer');
+  // a face that is clearly not his
+  d = q('Yes.', shortNS(0.12), { repliesToQuestion: true, faceFred: false, faceDist: 0.9 });
+  assert.strictEqual(d.action, 'silent'); assert.ok(/not Fred's/.test(d.voiceRule), d.voiceRule);
+  // his face + mouth moving: logged
+  d = q('Yes.', shortNS(0.12), { repliesToQuestion: true, faceFred: true, faceDist: 0.31, mouthMoving: true });
+  assert.strictEqual(d.action, 'answer'); assert.ok(/mouth moving, face 0\.31/.test(d.voiceRule), d.voiceRule);
+  // can't tell (no frames / turned away): as step 1
+  assert.strictEqual(q('Yes.', shortNS(0.12), { repliesToQuestion: true, mouthMoving: null }).action, 'answer');
+});
+
+t('mouth window: moving / still / not enough frames', () => {
+  const at = (ms, m) => [ms, m];
+  const talk = [at(0, 0.02), at(170, 0.08), at(340, 0.03), at(500, 0.09), at(670, 0.04)];
+  assert.strictEqual(A.mouthWindow(talk, 0, 1000).moving, true);
+  const still = [at(0, 0.02), at(170, 0.021), at(340, 0.019), at(500, 0.02), at(670, 0.022)];
+  assert.strictEqual(A.mouthWindow(still, 0, 1000).moving, false);
+  assert.strictEqual(A.mouthWindow(talk.slice(0, 3), 0, 1000).moving, null, 'too few frames');
+  assert.strictEqual(A.mouthWindow(talk, 2000, 3000).moving, null, 'outside the window');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
 
