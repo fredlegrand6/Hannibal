@@ -3924,7 +3924,7 @@ RULES:
           // A clearly different voice (a guest, the TV) cannot say yes for Fred:
           // treated as no answer, so he asks again. Short "yes"/"ja" clips are
           // "unknown" and still count, as before.
-          if (cfg.addressee !== false && j && j.speaker && j.speaker.tag === 'other') {
+          if (cfg.addressee !== false && j && j.speaker && j.speaker.tag === 'other' && !(aloneNow() && !guestManual())) {
             console.warn('[gate] answer was not Fred\'s voice, ignored:', JSON.stringify(j.transcript || ''), JSON.stringify(j.speaker));
             resolve(''); return;
           }
