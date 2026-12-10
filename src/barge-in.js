@@ -50,6 +50,12 @@
     return { barge: false, why: 'too little' };
   }
 
+  // A stop word he wasn't saying himself ("stop", "wacht", "attends").
+  function isStop(heard, spoken) {
+    const said = Array.isArray(spoken) ? spoken.join(' ') : String(spoken || '');
+    return STOP.test(String(heard || '')) && !STOP.test(said);
+  }
+
   // Level watcher: feed it frames (RMS per ~50 ms). It reports 'onset' when the
   // level stays above the bar for onsetMs, then 'done' after quietMs of quiet or
   // maxMs of talking. The bar sits well above the room and his own echo.
@@ -85,7 +91,7 @@
     return Math.sqrt(s / Math.max(1, samples.length));
   }
 
-  const api = { decide, echoShare, createWatcher, rms, STOP };
+  const api = { decide, isStop, echoShare, createWatcher, rms, STOP };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.BargeIn = api;
 })(typeof window !== 'undefined' ? window : globalThis);

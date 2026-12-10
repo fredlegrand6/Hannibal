@@ -22,12 +22,14 @@
   // "They handle ..." / "The handle ..." (seen live 2026-11-20).
   const NAME = /(?:^[\s,.!?:-]*(?:(?:hey|hi|ok|okay|yo)[\s,]+)?(?:they|the)\s+handle\b[\s,.!?:]*|\b(?:hey|hi|ok|okay|yo)?[\s,]*(?:h?an{1,2}[aie]b[aeiuo]?l{1,2}e?|hannibal|hanibal|hannible|hanniball|hannibel|anibal|aníbal|haníbal|annibal|hannabal|hannibul|hannable|honnibal|hanni\s?ball?|hand[iy]\s?ball?|hanna\s?b[ae]ll?)\b[\s,.!?:]*)/i;
 
-  function mentionsName(text) { return NAME.test(String(text || '')); }
+  // A stretched vowel ("Haannibal, no." with the TV on, 10 Dec) is the same name.
+  const squash = (t) => String(t || '').replace(/([aeiou])\1+/gi, '$1');
+  function mentionsName(text) { return NAME.test(String(text || '')) || NAME.test(squash(text)); }
 
   // The request without the name ("Hannibal, open Spotify" → "open Spotify").
   function stripName(text) {
     const t = String(text || '');
-    const out = t.replace(NAME, ' ').replace(/\s{2,}/g, ' ').replace(/^[\s,.!?:]+/, '').trim();
+    const out = (NAME.test(t) ? t : squash(t)).replace(NAME, ' ').replace(/\s{2,}/g, ' ').replace(/^[\s,.!?:]+/, '').trim();
     return out;
   }
 

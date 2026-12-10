@@ -351,6 +351,7 @@ function createSpeakerId({
     if (d.heardAs) e.heardAs = clean(d.heardAs, 20);
     if (d.voiceRule) e.voiceRule = clean(d.voiceRule, 160);   // why kept / dropped under the voice bands (9 Dec)
     if (d.voiceBand) e.voiceBand = clean(d.voiceBand, 12);
+    if (Number.isFinite(Number(d.seconds)) && d.seconds != null) e.seconds = Number(d.seconds);   // clip length (10 Dec: slow answers with the TV on)
     if (d.alone != null) e.alone = !!d.alone;   // camera saw only Fred (Fred by context, 10 Dec)
     if (d.mouth != null) e.mouth = d.mouth === true ? 'moving' : d.mouth === false ? 'still' : String(d.mouth).slice(0, 8);   // his mouth while the line was said
     if (Number.isFinite(Number(d.mouthRange)) && d.mouthRange != null) e.mouthRange = Number(d.mouthRange);

@@ -198,7 +198,8 @@
     const yesNo = YESNO_ONLY.test(String(text).trim().replace(/^[\s.,!?…"'-]+/, '').replace(/^(?:uh|um|uhm|eh|ehm|oh|ah|well|so)[\s,.]+/i, '')) && words(text).length <= 4;
     // In-between voice (0.20-0.45, "unknown") with the camera seeing only Fred
     // (10 Dec, Fred's brief "recognise me by sight"): it counts as Fred for a
-    // reply / an answer / talking over him, and in a running conversation from
+    // reply / an answer (not for talking over him: the TV did that at 0.21 on
+    // 10 Dec 07:14), and in a running conversation from
     // 0.32 up (TV lines in this band went up to 0.30 on 10 Dec, all without a
     // question of his open). Never in another language than the conversation.
     const sameLang = !(uttLang && uttLang !== convLang && words(text).length >= 2);
@@ -211,7 +212,7 @@
     const faceFred = input.faceFred === true ? true : input.faceFred === false ? false : null;
     const sight = input.aloneOnCamera === true && mouthMoving !== false && faceFred !== false;
     const ctxMid = midSim != null && sameLang
-      && (pending || reply || !!input.interrupted || (input.inConversation && (mouthMoving === true || midSim >= num(input.voiceConv, VOICE_CONV))));
+      && (pending || reply || (input.inConversation && (mouthMoving === true || midSim >= num(input.voiceConv, VOICE_CONV))));
     const ctxFred = rule && sight && !input.guestManual && !about
       && !addressesSomeoneElse(text, input.people)
       && (named || wake || ((pending || reply) && yesNo) || ctxMid);
