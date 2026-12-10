@@ -357,9 +357,12 @@ t('10 Dec step 2: mouth and face from the camera', () => {
   let d = q('Open Claude.', between(0.28), { inConversation: true, mouthMoving: true });
   assert.strictEqual(d.action, 'answer'); assert.ok(/mouth moving/.test(d.voiceRule), d.voiceRule);
   assert.strictEqual(q('Open Claude.', between(0.28), { inConversation: true }).action, 'silent', 'without the mouth: from 0.32');
-  // a still mouth: the TV, even a plain yes in his reply window
-  d = q('Yes.', shortNS(0.12), { repliesToQuestion: true, mouthMoving: false });
+  // a still mouth: not for a conversation line…
+  d = q('Open Claude.', between(0.34), { inConversation: true, mouthMoving: false });
   assert.strictEqual(d.action, 'silent'); assert.ok(/mouth still/.test(d.voiceRule), d.voiceRule);
+  // …but a one-word yes barely moves the lips (10 Dec 07:29, Fred's yes at 0.009): still his
+  assert.strictEqual(q('Yes.', shortNS(0.12), { repliesToQuestion: true, mouthMoving: false }).action, 'answer');
+  assert.strictEqual(q('Yes.', otherAt(-0.05, 0.99), { repliesToQuestion: true, mouthMoving: false }).action, 'answer', '07:29:10 real line');
   // ...but his sure voice is still his (the mouth only takes away the camera help)
   assert.strictEqual(q('Yes, let us test it.', fredAt(0.51), { inConversation: true, mouthMoving: false }).action, 'answer');
   // a face that is clearly not his
@@ -390,6 +393,20 @@ t('10 Dec 07:24: "other" tag with an in-between score, alone on camera, counts a
   assert.strictEqual(q('Hey,', otherAt(-0.05, 0.99)).action, 'silent', 'TV line stays silent');
   assert.strictEqual(q('Can you hear me now?', otherAt(0.34, 0.7), { aloneOnCamera: false }).action, 'silent', 'not alone: as before');
   assert.strictEqual(q('Can you hear the difference between me and the TV?', fredAt(0.54)).action, 'answer', 'his clear voice, no guest mode');
+});
+
+t('10 Dec 07:28: "Hannibal, yes." in a 9 s TV-filled clip (other 0.99, sim 0.00), no guest mode, camera not alone → Fred, never "a guest"', () => {
+  const q = (x = {}) => A.decide({ ...base, text: 'Hannibal, yes.', speaker: otherAt(0, 0.99), mentionsName: true, repliesToQuestion: true, lang: 'en', aloneOnCamera: false, ...x });
+  let d = q();
+  assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.guest, false); assert.strictEqual(d.asFred, true); assert.strictEqual(d.speaker, 'fred');
+  const note = A.whoNote(d);
+  assert.ok(/speaker: fred \(said your name/.test(note), note); assert.ok(!/not Fred|guest/i.test(note), note);
+  assert.ok(/no guests around, treated as Fred/.test(d.voiceRule), d.voiceRule);
+  d = q({ guestMode: true });
+  assert.notStrictEqual(d.asFred, true, 'guest mode on: another voice with his name stays a guest');
+  d = A.decide({ ...base, text: 'Hannibal, ¿qué hora es en Nueva York?', speaker: OTHER, mentionsName: true, lang: 'es' });
+  assert.strictEqual(d.guest, true, 'a guest in another language is still a guest');
+  assert.strictEqual(A.decide({ ...base, text: 'Yes.', speaker: otherAt(0, 0.99), repliesToQuestion: true, lang: 'en' }).action, 'silent', 'no name, other voice: as before');
 });
 
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
