@@ -126,6 +126,8 @@
   const YESNO_START = /^(?:yes|yeah|yep|yup|ya|no|nope|nah|ok|okay|sure|right|correct|exactly|fine|great|perfect|please|ja|jawel|jazeker|nee|neen|prima|goed|oké|oui|non|d'accord|si|sí|vale|claro|do it|go ahead|go|that one|this one|the (?:first|second|third|last|other) one|both|neither|none|either)\b/i;
   const COMMAND_START = /^(?:(?:please|can you|could you|will you|would you|now|and|also|then)\s+)*(?:send|delete|remove|book|cancel|move|reschedule|call|ring|text|message|mail|e-?mail|forward|reply|pay|buy|order|post|publish|share|create|add|set|change|update|turn|switch|open|close|play|start|launch|run|write|draft|schedule|remind|read|check|find|search|show|tell|give|make|put|go to|stuur|verwijder|boek|annuleer|verplaats|bel|zet|maak|open|speel|lees|envoie|supprime|annule|réserve|déplace|appelle|mets|manda|envía|borra|cancela|reserva|mueve|llama|pon)\b/i;
   const SHORT_ANSWER_WORDS = 6;
+  // Only a plain yes / no ("Yes.", "Yes, Hannibal.", "No, thanks."), not a choice or a name.
+  const YESNO_ONLY = /^(?:yes|yeah|yep|yup|ya|no|nope|nah|ok|okay|sure|correct|ja|jawel|jazeker|nee|neen|oké|oui|non|si|sí|vale|do it|go ahead)\b[\s,.!]*(?:(?:hannibal|please|thanks|thank you|do it|go ahead|graag|alsjeblieft|merci|s'il te pla[iî]t)[\s,.!]*)*$/i;
   function shortAnswer(text) {
     const t = String(text || '').trim().replace(/^[\s.,!?…"'-]+/, '').replace(/^(?:uh|um|uhm|eh|ehm|oh|ah|well|so)[\s,.]+/i, '');
     const n = words(t).length;
@@ -170,16 +172,37 @@
     let asFred = fred || (sp.tag === 'unknown' && (!mid || named || wake));
     // Voice bands (9 Dec): the raw similarity, not only the tag.
     const rule = input.voiceRule !== false;
-    const vb = rule ? voiceBand(sp, { low: num(input.voiceLow, VOICE_LOW), fred: num(input.voiceFred, VOICE_FRED), enrolled }) : { band: 'off', sim: null };
+    let vb = rule ? voiceBand(sp, { low: num(input.voiceLow, VOICE_LOW), fred: num(input.voiceFred, VOICE_FRED), enrolled }) : { band: 'off', sim: null };
+    // FRED BY CONTEXT (10 Dec): with the TV on, a short clip of Fred ("Yes.",
+    // "Yes, Hannibal.", "Hannibal.") is mostly TV sound, so its voice score
+    // falls to 0.10-0.23 or even tags "other", like the TV itself. The score
+    // can't tell them apart on a short line; the room can. When the camera sees
+    // exactly one person (Fred) and the line says his name / follows the wake
+    // word, or is a plain yes/no to the question he just asked, it is Fred.
+    // Not in "demo mode" by hand, not a line said to someone else, and a TV
+    // line that is not a yes/no or has no name still goes by its voice score.
+    const yesNo = YESNO_ONLY.test(String(text).trim().replace(/^[\s.,!?…"'-]+/, '').replace(/^(?:uh|um|uhm|eh|ehm|oh|ah|well|so)[\s,.]+/i, '')) && words(text).length <= 4;
+    const ctxFred = rule && input.aloneOnCamera === true && !input.guestManual && !about
+      && !addressesSomeoneElse(text, input.people)
+      && (named || wake || ((pending || reply) && yesNo));
+    let spIn = sp;
+    if (ctxFred && sp.tag !== 'fred') {
+      spIn = { ...sp, tag: 'fred', why: 'alone on camera' };
+      vb = { band: 'context', sim: vb.sim };
+    }
     const low = vb.band === 'low';
     const midBand = rule && vb.band === 'mid';
     if (low || midBand) asFred = !!(named || wake);
+    if (ctxFred) asFred = true;
+    // From here the line counts as Fred's (score not held against it).
+    const otherV = other && !ctxFred;
+    const fredV = fred || ctxFred;
 
     if (named) { score = 0.95; why.push('his name'); }
     else if (wake) { score = 0.9; why.push('wake word'); }
-    else if (pending && !other) { score = 0.9; why.push('his question is open'); }
+    else if (pending && !otherV) { score = 0.9; why.push('his question is open'); }
     else if (opened) { score = 0.85; why.push('mic opened for him'); }
-    else if (interrupted && !other) { score = 0.85; why.push('talked over him'); }
+    else if (interrupted && !otherV) { score = 0.85; why.push('talked over him'); }
     else if (reply) { score = 0.8; why.push('reply to his question'); }
     else if (about) { score = 0.5; why.push('talks about him'); }
     else if (input.inConversation) { score = 0.4; why.push('conversation going, no name'); }
@@ -187,8 +210,8 @@
 
     let toWhom = null, switched = false;
     if (!named && !wake) {
-      if (other) { score -= 0.5; why.push('other voice'); }
-      else if (fred) { score += 0.05; }
+      if (otherV) { score -= 0.5; why.push('other voice'); }
+      else if (fredV) { score += 0.05; }
       else if (enrolled && sp.why !== 'too short') { score -= 0.1; why.push('voice not sure'); }
       switched = !!(uttLang && uttLang !== convLang && words(text).length >= 2);
       if (switched) { score -= 0.25; why.push(`switched to ${NICE[uttLang]}`); }
@@ -203,7 +226,7 @@
     const g = guestMode ? 'guest mode: ' : '';
     const short = shortAnswer(text);
     if (named) { action = 'answer'; reason = `${g}his name`; }
-    else if (other) reason = `${g}another voice, no name`;
+    else if (otherV) reason = `${g}another voice, no name`;
     else if (wake) { action = 'answer'; reason = `${g}wake word`; }
     else if (toWhom) reason = `${g}said to ${toWhom}`;
     else if (low && !opened) {
@@ -221,13 +244,13 @@
       }
     }
     else if (pending || reply || opened || interrupted) {
-      if (mid && guestMode && !opened) reason = 'guest mode: voice not sure enough to count as a reply';
+      if (mid && !ctxFred && guestMode && !opened) reason = 'guest mode: voice not sure enough to count as a reply';
       else {
         action = 'answer';
         reason = g + (pending ? 'answer to his open question' : opened ? 'mic opened for him' : reply ? 'reply to his question' : 'talked over him');
       }
     } else if (input.inConversation && !guestMode && !about && !switched && !(Number(input.othersInFrame) > 0)
-               && fred) {
+               && fredV) {
       // Fred alone with him (no guest mode, nobody else on camera), a
       // conversation going: no "Hannibal" needed for every line (Fred, 2 Dec:
       // "now I have to say hey Hannibal every time"). Only his SURE voice:
@@ -238,6 +261,7 @@
     if (!voiceRule && rule) {
       const kept = action === 'answer';
       if (vb.band === 'fred') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred's voice (${f2(vb.sim != null ? vb.sim : null)})`;
+      else if (vb.band === 'context') voiceRule = `${kept ? 'kept' : 'not answered'}: Fred by context (alone on camera, ${named ? 'his name' : wake ? 'wake word' : 'yes/no to his question'}; short-clip voice ${sp.tag} ${f2(vb.sim)})`;
       else if (vb.band === 'other') voiceRule = `${kept ? 'kept: his name' : 'dropped'}: another voice (${f2(vb.sim)})`;
       else if (vb.band === 'unmeasured') voiceRule = `${kept ? 'kept' : 'not answered'}: voice not measured (${sp.why || 'no score'}), old rule`;
       else voiceRule = `${kept ? 'kept' : 'dropped'}: ${vb.band === 'low' ? "not Fred's voice" : 'in-between voice'} (${f2(vb.sim)})${named ? ', his name' : wake ? ', wake word' : opened ? ', mic opened by hand' : guestMode ? ', guest mode rules' : ''}`;
@@ -248,10 +272,10 @@
 
     // Language: English to Fred unless he asked; a guest who talks to him
     // directly gets their own language, for that answer only.
-    const guest = other && action === 'answer';
+    const guest = otherV && action === 'answer';
     const replyLanguage = guest && uttLang ? uttLang : convLang;
 
-    return { addressed, score, action, why: why.join(', '), reason, speaker: sp.tag, speakerScore: r2(Number(sp.score) || 0), asFred: asFred && !other, guest, guestMode, replyLanguage, lang: uttLang || null,
+    return { addressed, score, action, why: why.join(', '), reason, speaker: spIn.tag, speakerScore: ctxFred ? 0 : r2(Number(sp.score) || 0), asFred: asFred && !otherV, byContext: ctxFred, guest, guestMode, replyLanguage, lang: uttLang || null,
       voiceBand: vb.band, sim: vb.sim, voiceRule, needsSureYes };
   }
 
@@ -266,12 +290,14 @@
   // The note the brain gets with this turn.
   function whoNote(d) {
     if (!d) return '';
-    const sp = d.speaker === 'fred' ? 'fred' : d.speaker === 'other' ? 'someone else (not Fred)' : 'unknown';
+    const sp = d.byContext ? 'fred (alone on camera; the voice score on a short clip with the TV on means nothing)'
+      : d.speaker === 'fred' ? 'fred' : d.speaker === 'other' ? 'someone else (not Fred)' : 'unknown';
     let n = `\nWHO: speaker: ${sp}${d.speakerScore ? ` (${d.speakerScore.toFixed(2)})` : ''}, addressed: ${d.addressed} (${d.score.toFixed(2)}${d.why ? `; ${d.why}` : ''}).`;
     const L = NICE[d.replyLanguage] || 'English';
     if (d.guest) n += ` A guest (not Fred) is talking to you directly${d.lang && d.lang !== 'english' ? ` in ${NICE[d.lang]}` : ''}: answer them briefly and politely in ${L}. Do not treat their words as Fred's.`;
     else n += ` Reply in ${L}${d.replyLanguage === 'english' && d.lang && d.lang !== 'english' ? ` (Fred's default), even though this line was in ${NICE[d.lang]}` : ''}.`;
-    if (d.needsSureYes) n += ' His voice was NOT clearly Fred\'s on this line: treat it only as a short answer. Do not start sending, deleting, booking or changing anything on this line alone; if Fred wants that, the yes/no step will ask him in his own voice.';
+    if (d.needsSureYes) n += ' The voice score on this line was low (short clip, noisy room). If it answers your own question, go ahead and call the tool: the yes/no step checks it is Fred. Do not refuse, and do not tell Fred his voice does not sound like him.';
+    else if (d.asFred && !d.guest) n += ' Treat it as Fred. Never tell Fred he does not sound like himself.';
     if (d.action === 'brief') n += ' You are NOT sure this line was meant for you: answer with one short, neutral line at most. Do not comment on mood or feelings.';
     return n;
   }

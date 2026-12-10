@@ -133,7 +133,7 @@
       return true;
     }
     // → 'on' when this line switched it on, 'off' when it just ran out, else null
-    function observe({ speaker, seconds, words, text, othersInFrame, now = Date.now() } = {}) {
+    function observe({ speaker, seconds, words, text, othersInFrame, aloneOnCamera, now = Date.now() } = {}) {
       const was = lastOn;
       if (words == null && text != null) words = String(text).trim().split(/\s+/).filter(Boolean).length;
       // Ran out (time limit or quiet): start clean, so the next guest has to be heard again.
@@ -142,7 +142,10 @@
       // has been only Fred for offAfterMs, the next guest switches it on again.
       if (manualOffAt != null && (!offHeld(now) || lastOtherAt == null || now - lastOtherAt >= offAfterMs)) manualOffAt = null;
       const camera = Number(othersInFrame) > 0;
-      const voice = sureOther(speaker, seconds, words);
+      // The camera sees only Fred (10 Dec): a voice that is not his is the TV,
+      // a video or a phone on speaker, not a guest. It doesn't switch guest
+      // mode on (that made his own short "Yes." count for nothing all morning).
+      const voice = sureOther(speaker, seconds, words) && aloneOnCamera !== true;
       if (voice || camera) {
         const already = autoOn(now);
         if (already || camera) {

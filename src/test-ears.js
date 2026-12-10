@@ -316,4 +316,16 @@ t('the log line shows guest mode and every decision has a reason', () => {
   assert.strictEqual(d.reason, 'guest mode: no name, not a reply to his question');
 });
 
+
+t('10 Dec: TV voices do not switch guest mode on while the camera sees only Fred; a person on camera still does', () => {
+  const g = E.createGuestMode();
+  const tv = { speaker: 'other', seconds: 6, words: 12, aloneOnCamera: true };
+  for (let i = 0; i < 5; i++) assert.strictEqual(g.observe({ ...tv, now: 1000 + i * 10000 }), null);
+  assert.strictEqual(g.isOn(60000), false);
+  assert.strictEqual(g.observe({ speaker: 'other', seconds: 6, words: 12, othersInFrame: 1, now: 70000 }), 'on');
+  const h = E.createGuestMode();   // camera off / unknown: voices still count as before
+  h.observe({ speaker: 'other', seconds: 6, words: 12, now: 1000 });
+  assert.strictEqual(h.observe({ speaker: 'other', seconds: 6, words: 12, now: 5000 }), 'on');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);

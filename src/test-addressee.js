@@ -265,5 +265,59 @@ t('short answer shapes', () => {
   for (const x of ['Delete the appointment.', 'Send a mail to John', 'What time is it?', 'I want you to do the briefing in Claude please']) assert.ok(!A.shortAnswer(x), x);
 });
 
+
+// ── 10 Dec 2026 morning, TV on, Fred alone at the desk (real who-said.log lines) ──
+const otherAt = (sim, score = 0.86) => ({ tag: 'other', score, sim });
+const tvLow = (sim) => ({ tag: 'unknown', score: 0, why: 'little voice in clip, not sure', sim });
+const alone = { aloneOnCamera: true };
+
+t("10 Dec: Fred's own short yes with the TV on is his when the camera sees only him", () => {
+  // 05:45:02 "Yes." sim 0.12, guest mode on (from the TV) → was dropped
+  let d = A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.12), repliesToQuestion: true, guestMode: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer', JSON.stringify(d));
+  assert.strictEqual(d.speaker, 'fred'); assert.strictEqual(d.needsSureYes, false); assert.strictEqual(d.asFred, true);
+  assert.ok(/Fred by context/.test(d.voiceRule), d.voiceRule);
+  assert.ok(!/someone else/.test(A.whoNote(d)) && /fred \(alone on camera/.test(A.whoNote(d)), A.whoNote(d));
+  // 05:42:53 "Yes." sim 0.23: kept before, but needsSureYes made the brain refuse
+  d = A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.23), repliesToQuestion: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.needsSureYes, false);
+  // 05:45:08 / 05:45:34 "Yes, Hannibal." tagged OTHER (0.20 / 0.10) → was a "guest"
+  for (const sim of [0.2, 0.1]) {
+    d = A.decide({ ...base, ...alone, text: 'Yes, Hannibal.', speaker: otherAt(sim), mentionsName: true, repliesToQuestion: true, guestMode: true, lang: 'en' });
+    assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.guest, false); assert.strictEqual(d.speaker, 'fred');
+    assert.ok(!/someone else|A guest/.test(A.whoNote(d)), A.whoNote(d));
+  }
+  // 05:44:15 "Come on, Hannibal, it's me. Come on." other 0.12 → Fred
+  d = A.decide({ ...base, ...alone, text: "Come on, Hannibal, it's me. Come on.", speaker: otherAt(0.12, 0.94), mentionsName: true, guestMode: true, lang: 'en' });
+  assert.strictEqual(d.speaker, 'fred'); assert.strictEqual(d.guest, false);
+  // 05:43:59 "Let's test." after the wake word, 0.22 → no sure-yes needed
+  d = A.decide({ ...base, ...alone, text: "Let's test.", speaker: shortNS(0.22), wake: true, lang: 'en' });
+  assert.strictEqual(d.action, 'answer'); assert.strictEqual(d.needsSureYes, false);
+});
+
+t('10 Dec: the TV is still dropped with the camera seeing only Fred', () => {
+  const q = (text, speaker, o) => A.decide({ ...base, ...alone, text, speaker, lang: 'en', ...o });
+  // no name, no question of his: silent whatever the clip
+  assert.strictEqual(q('Tell her try your best just to make it.', tvLow(0.03)).action, 'silent');
+  assert.strictEqual(q('Bye.', tvLow(-0.11), { inConversation: true }).action, 'silent');
+  assert.strictEqual(q('What are you having?', shortNS(0.02), { interrupted: true }).action, 'silent');
+  assert.strictEqual(q('Good to meet you.', shortNS(0.07), { interrupted: true }).action, 'silent');
+  assert.strictEqual(q("I've never robbed a month for a pound.", between(0.3), { inConversation: true }).action, 'silent');
+  // a reply-window line that is not a plain yes/no still goes by the voice score
+  assert.strictEqual(q('Nothing.', shortNS(0.16), { repliesToQuestion: true }).action, 'silent');
+  assert.strictEqual(q('Test.', otherAt(0.18, 0.89), { repliesToQuestion: true }).action, 'silent');
+  assert.strictEqual(q('Delete the appointment.', tvLow(0.05), { repliesToQuestion: true }).action, 'silent');
+});
+
+t('10 Dec: Fred by context needs the camera to see ONLY him, and not demo mode', () => {
+  const y = (o) => A.decide({ ...base, text: 'Yes.', speaker: shortNS(0.12), repliesToQuestion: true, lang: 'en', ...o });
+  assert.strictEqual(y({}).action, 'silent', 'camera off / nobody → voice score as before');
+  assert.strictEqual(y({ aloneOnCamera: false, othersInFrame: 1 }).action, 'silent', 'someone else on camera');
+  assert.strictEqual(y({ aloneOnCamera: true, guestMode: true, guestManual: true }).action, 'silent', 'demo mode by hand');
+  const r = A.decide({ ...base, ...alone, text: 'Robert, yes.', speaker: shortNS(0.12), repliesToQuestion: true, lang: 'en' });
+  assert.strictEqual(r.action, 'silent', 'said to Robert');
+  assert.strictEqual(A.decide({ ...base, ...alone, text: 'Yes.', speaker: shortNS(0.12), repliesToQuestion: true, lang: 'en', voiceRule: false }).byContext, false, 'HANNIBAL_VOICE_RULE=0 = old rule');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
 
