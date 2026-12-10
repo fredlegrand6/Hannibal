@@ -141,6 +141,10 @@
       // A "guest mode off" holds while the same guests are around; once the room
       // has been only Fred for offAfterMs, the next guest switches it on again.
       if (manualOffAt != null && (!offHeld(now) || lastOtherAt == null || now - lastOtherAt >= offAfterMs)) manualOffAt = null;
+      // The camera sees only Fred (10 Dec): guest mode that switched on BY ITSELF
+      // ends right away (it stayed on for minutes after one camera blip and
+      // ignored Fred's own clear voice at 0.54). "Demo mode" by hand stays.
+      if (aloneOnCamera === true && !manualOn(now) && (autoOnAt != null || lastOtherAt != null)) { autoOnAt = null; lastOtherAt = null; recentOthers = []; }
       const camera = Number(othersInFrame) > 0;
       // The camera sees only Fred (10 Dec): a voice that is not his is the TV,
       // a video or a phone on speaker, not a guest. It doesn't switch guest

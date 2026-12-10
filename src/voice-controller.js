@@ -949,6 +949,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   }
   // How many people besides Fred the camera saw a moment ago (refreshed in the background).
   let roomOthers = 0;
+  let othersSince = null;  // when the camera started seeing someone besides Fred
   let lastSight = null;   // the camera's view of the line being decided (for the log)
   // The camera sees exactly one person (Fred) right now. Then a voice that is
   // not his is the TV / a video / a phone speaker, and his own short "Yes."
@@ -958,7 +959,18 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // Sight (step 2): the last ~10 s of the main face's mouth opening + is it Fred's face.
   let roomSight = null;
   setInterval(async () => {
-    try { const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null; roomOthers = p && p.count > 1 ? p.count - 1 : 0; roomAlone = !!(p && p.count === 1); roomSight = p || null; } catch (_) { roomOthers = 0; roomAlone = false; roomSight = null; }
+    try {
+      const p = window.hannibal.roomPeople ? await window.hannibal.roomPeople() : null;
+      const others = p && p.count > 1 ? p.count - 1 : 0;
+      // 10 Dec: one camera frame with "two people" right after a restart switched
+      // guest mode on for minutes. Someone else only counts once the camera has
+      // seen them steadily for HANNIBAL_GUEST_CAMERA_MS (2.5 s).
+      const t = Date.now();
+      if (others > 0) { if (othersSince == null) othersSince = t; } else othersSince = null;
+      const steadyMs = Number(cfg.guestCameraMs) >= 0 ? Number(cfg.guestCameraMs) : 2500;
+      roomOthers = others > 0 && t - othersSince >= steadyMs ? others : 0;
+      roomAlone = !!(p && p.count === 1); roomSight = p || null;
+    } catch (_) { roomOthers = 0; othersSince = null; roomAlone = false; roomSight = null; }
   }, 700);
   // While this line was said: his mouth (moving / still / can't say) and his face.
   // The clip ended a moment ago (Whisper took ~1 s); spk.seconds = its length.

@@ -328,4 +328,15 @@ t('10 Dec: TV voices do not switch guest mode on while the camera sees only Fred
   assert.strictEqual(h.observe({ speaker: 'other', seconds: 6, words: 12, now: 5000 }), 'on');
 });
 
+t('10 Dec 07:23: guest mode from a camera blip ends as soon as the camera sees only Fred; demo mode by hand stays', () => {
+  const g = E.createGuestMode();
+  assert.strictEqual(g.observe({ speaker: 'unknown', othersInFrame: 1, now: 0 }), 'on');
+  assert.strictEqual(g.observe({ speaker: 'fred', aloneOnCamera: true, now: 30000 }), 'off');
+  assert.strictEqual(g.isOn(31000), false);
+  const h = E.createGuestMode();
+  h.setManual(true, 0);
+  h.observe({ speaker: 'fred', aloneOnCamera: true, now: 30000 });
+  assert.strictEqual(h.isOn(31000), true, 'demo mode by hand');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);

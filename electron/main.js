@@ -341,6 +341,7 @@ const CONFIG = {
   guestMaxMs: Number(process.env.HANNIBAL_GUEST_MAX_MIN || 30) * 60 * 1000,
   // Someone besides Fred on camera also turns guest mode on. HANNIBAL_GUEST_CAMERA=0 → voices only.
   guestCamera: !/^(0|false|off|no)$/i.test(process.env.HANNIBAL_GUEST_CAMERA || ''),
+  guestCameraMs: Number(process.env.HANNIBAL_GUEST_CAMERA_MS || 2500),
 };
 
 function createWindow() {
@@ -683,6 +684,7 @@ ipcMain.handle('voice:config', () => ({
   guestOffMs: CONFIG.guestOffMs,
   guestMaxMs: CONFIG.guestMaxMs,
   guestCamera: CONFIG.guestCamera,
+  guestCameraMs: CONFIG.guestCameraMs,
   // A line without "Hannibal" counts as a reply only this soon after his question.
   replyWindowMs: Number(process.env.HANNIBAL_REPLY_WINDOW_S || 15) * 1000,
   // Voice bands (src/addressee.js, 9 Dec): under HANNIBAL_SPEAKER_LOW = not Fred,

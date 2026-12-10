@@ -382,5 +382,15 @@ t('mouth window: moving / still / not enough frames', () => {
   assert.strictEqual(A.mouthWindow(talk, 2000, 3000).moving, null, 'outside the window');
 });
 
+t('10 Dec 07:24: "other" tag with an in-between score, alone on camera, counts as in-between (not below 0.20)', () => {
+  const q = (text, sp, x = {}) => A.decide({ ...base, text, speaker: sp, lang: 'en', inConversation: true, ...alone, ...x });
+  assert.strictEqual(q('Can you hear me now?', otherAt(0.34, 0.7)).action, 'answer', '0.34 in a conversation');
+  assert.strictEqual(q('Can you hear me?', otherAt(0.25, 0.78), { mouthMoving: true }).action, 'answer', 'mouth moving');
+  assert.strictEqual(q('Can you hear me?', otherAt(0.25, 0.78)).action, 'silent', '0.25 without mouth: TV reached 0.30');
+  assert.strictEqual(q('Hey,', otherAt(-0.05, 0.99)).action, 'silent', 'TV line stays silent');
+  assert.strictEqual(q('Can you hear me now?', otherAt(0.34, 0.7), { aloneOnCamera: false }).action, 'silent', 'not alone: as before');
+  assert.strictEqual(q('Can you hear the difference between me and the TV?', fredAt(0.54)).action, 'answer', 'his clear voice, no guest mode');
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
 
