@@ -108,6 +108,9 @@ const READ_ALLOW = new Set([
 // Same remark about the same thing → not again for an hour (src/remark-memory.js).
 const RemarkMemory = require(path.join(__dirname, '..', '..', '..', 'src', 'remark-memory.js'));
 
+// Constant visual awareness (sight.js): describe → diary → moments → attention → judge.
+const Sight = require('../sight');
+
 const STORE = path.join(__dirname, '..', '..', '..', 'data', 'presence.json');
 
 function loadState() {
@@ -119,8 +122,11 @@ function saveState(s) {
 }
 
 // ── the engine ───────────────────────────────────────────────────────────────
+// sight (optional) = { people(), zone(), idle(), events(), threads(), judge(system, user), describe?(b64, prev), dir? }
+// Given → the SIGHT cycle (constant awareness + own judgement). Not given, or
+// HANNIBAL_SIGHT=0 → the old remark-per-change cycle below.
 function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => Date.now(),
-  invoke: injInvoke, assess: injAssess } = {}) {
+  invoke: injInvoke, assess: injAssess, sight = null } = {}) {
   const cfg = { ...CONFIG };
   const persisted = loadState();
   let running = false;
@@ -133,6 +139,20 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
   let lastFrameHash = null;  // perceptual hash of the last RESTING camera frame (change-gate)
   let recentRemarks = [];    // [{ text, referent, ts }] — what he already said (no repeats, told to the model)
   const actionLog = [];      // ring of autonomous actions, for Fred to review
+
+  // ── SIGHT state ──
+  const sightOn = !!sight && !/^(0|false|off|no)$/i.test(String(process.env.HANNIBAL_SIGHT || ''));
+  const sightCfg = {
+    refreshMs: int(process.env.HANNIBAL_SIGHT_REFRESH_S, 30) * 1000,   // look again at least this often, even if nothing moved
+    feedbackMs: 60000,                                                  // his words this soon after a remark are about it
+    ignoredMs: 120000,                                                  // no word at all for this long (and he's there) = ignored
+  };
+  const timeline = sightOn ? Sight.createTimeline({ dir: sight.dir, now }) : null;
+  const attention = sightOn ? Sight.createAttention({ file: sight.dir ? path.join(sight.dir, 'attention.json') : undefined, now }) : null;
+  let cur = null;            // the fused scene now
+  let lastDescribedHash = null;
+  let pendingFeedback = null; // { kind, text, at } — the last remark he actually said
+  let lastJudge = null;      // { at, moment, say, why } for status
 
   const send = (channel, payload) => { try { emit && emit(channel, payload); } catch (_) {} };
   const log = (msg) => console.log(`[presence] ${msg}`);
@@ -292,9 +312,121 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
     }
   }
 
+  // ── SIGHT: the local model DESCRIBES (no remark), the fused scene goes in the diary ──
+  async function describeFrame(b64, prev) {
+    if (sight.describe) return sight.describe(b64, prev);
+    const r = await fetch(`${ollamaUrl}/api/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: cfg.visionModel, stream: false, format: 'json', keep_alive: '30m',
+        options: { temperature: 0.1 },
+        messages: [{ role: 'user', content: Sight.describePrompt(prev), images: [b64] }],
+      }),
+      signal: AbortSignal.timeout(cfg.visionTimeoutMs),
+    });
+    const j = await r.json();
+    return j.message && j.message.content;
+  }
+  const call = async (fn, dflt) => { try { return fn ? await fn() : dflt; } catch (_) { return dflt; } };
+
+  async function sightCycle() {
+    if (sleeping) return;
+    const t0 = now();
+    // He said nothing at all after the last remark, while he was there: ignored.
+    if (pendingFeedback && t0 - pendingFeedback.at > sightCfg.ignoredMs) {
+      if (cur && cur.present) attention.feedback(pendingFeedback.kind, -0.25, '(no answer)');
+      pendingFeedback = null;
+    }
+    const cap = await safeInvoke('vision.capture', { kind: 'camera' });
+    const b64 = cap && cap.ok ? (cap.b64 || (cap.images && cap.images[0])) : null;
+    if (!b64) { log('no frame this cycle (camera not ready?)'); return; }
+
+    // Look properly when the picture moved, or every refreshMs anyway (he can sit still and still be doing something new).
+    const h = await frameHash(b64);
+    const dist = frameDistance(lastDescribedHash, h);
+    const moved = h === null || lastDescribedHash === null || dist === null || dist > cfg.changeHammingThreshold;
+    const due = !cur || t0 - cur.at >= sightCfg.refreshMs;
+    let prev = cur;
+    if (moved || due) {
+      let raw;
+      try { raw = await describeFrame(b64, cur); } catch (e) { log(`sight: describe failed: ${e.message}`); return; }
+      const scene = Sight.parseScene(raw);
+      const [people, zone, idleS] = await Promise.all([call(sight.people, null), call(sight.zone, null), call(sight.idle, null)]);
+      cur = Sight.fuse(scene, { people, zone, idleS, at: now() });
+      lastDescribedHash = h;
+      const added = timeline.add(cur);
+      log(`sight: ${Sight.plain(cur)}${cur.objects.length ? ` | in view: ${cur.objects.join(', ')}` : ''} [focus ${cur.focus}${dist != null ? `, moved ${dist}` : ''}${added && added.isNew ? ', new diary entry' : ''}] ${now() - t0} ms`);
+    } else {
+      prev = cur;   // nothing new to see; only time-based moments (a long sitting, late night) can come up
+    }
+
+    const said = attention.state().said || {};
+    const moments = Sight.detectMoments(prev === cur ? null : prev, cur, { now: now(), sittingSince: timeline.sittingSince(now()), said });
+    const g = attention.gate(moments, cur, { running, muted, sleeping, lastRemarkAt: lastRemarkTs });
+    if (moments.length || g.go) log(`sight: moments=[${moments.map((m) => m.key).join(', ')}] → ${g.go ? `judge "${g.moment.what}" (${g.moment.kind}, ${g.score.toFixed(2)})` : `quiet (${g.why})`}`);
+    if (!g.go || !sight.judge) return;
+
+    attention.judged(g.moment);
+    const recent = recentRemarks.filter((r) => now() - r.ts <= 12 * 60 * 60000);
+    const events = await call(sight.events, []);
+    const threads = await call(sight.threads, []);
+    const user = Sight.judgePrompt({
+      cur, moment: g.moment, others: g.others || [],
+      timeline: timeline.range(now() - 60 * 60000, now()).slice(-8),
+      events: (events && events.events) || (Array.isArray(events) ? events : []),
+      threads: Array.isArray(threads) ? threads : [], recentRemarks: recent, taste: attention.taste(), now: now(),
+    });
+    let verdict;
+    try { verdict = Sight.parseJudge(await sight.judge(Sight.JUDGE_SYSTEM, user)); }
+    catch (e) { log(`sight: judge failed: ${e.message}`); return; }
+    lastJudge = { at: now(), moment: g.moment.what, say: verdict.say, why: verdict.why };
+    if (!verdict.say) { log(`sight: judge → quiet (${verdict.why || 'nothing worth saying'})`); return; }
+    const rep = RemarkMemory.isRepeat(recentRemarks, { text: verdict.say, referent: g.moment.what }, now());
+    if (rep.repeat) { log(`sight: repeat — withheld (${rep.why}): "${verdict.say}"`); return; }
+    if (muted) { log(`sight: muted — withheld: "${verdict.say}"`); return; }
+    lastRemarkTs = now();
+    recentRemarks = RemarkMemory.remember(recentRemarks, { text: verdict.say, referent: g.moment.what }, now());
+    const why = `the camera showed ${g.moment.what}${verdict.why ? ` (${verdict.why})` : ''}`;
+    send('presence:remark', { text: verdict.say, interest: g.score, referent: g.moment.what, kind: verdict.kind, why, sight: true, ts: now() });
+    log(`REMARK → "${verdict.say}"  (${verdict.kind}: ${g.moment.what})`);
+  }
+
+  function sightNow() {
+    if (!sightOn) return { ok: false, error: 'Constant sight is off (HANNIBAL_SIGHT=0).' };
+    if (!running || sleeping) return { ok: false, error: 'My eyes are closed right now (presence asleep or stopped). Say "wake up".' };
+    if (!cur) return { ok: false, error: 'No look yet, the camera is just starting.' };
+    return { ok: true, secondsAgo: Math.round((now() - cur.at) / 1000), now: Sight.plain(cur), summary: cur.summary, objects: cur.objects, focus: cur.focus, people: cur.people };
+  }
+
+  // q = { from, to (HH:MM today, or ISO), day ('today'|'yesterday'|YYYY-MM-DD), query }
+  function sightTimeline(q = {}) {
+    if (!timeline) return { ok: false, error: 'Constant sight is off.' };
+    const t = now();
+    const base = new Date(t);
+    if (q.day === 'yesterday') base.setDate(base.getDate() - 1);
+    else if (/^\d{4}-\d{2}-\d{2}$/.test(q.day || '')) { const [y, m, d] = q.day.split('-').map(Number); base.setFullYear(y, m - 1, d); }
+    const parse = (v) => {
+      if (!v) return null;
+      const m = String(v).match(/^(\d{1,2}):(\d{2})$/);
+      if (m) { const d = new Date(base); d.setHours(+m[1], +m[2], 0, 0); return d.getTime(); }
+      const p = Date.parse(v); return Number.isFinite(p) ? p : null;
+    };
+    if (q.query) {
+      const hits = timeline.search(q.query);
+      return { ok: true, query: q.query, found: hits.length, entries: hits.map((e) => ({ day: Sight.dayKey(e.at), line: Sight.describeEntry(e), summary: e.summary })),
+        note: hits.length ? 'Newest best match first. Say where/when it was last seen; if the match is weak, say you are not sure.' : 'Not seen on camera in the last 7 days.' };
+    }
+    let from = parse(q.from), to = parse(q.to);
+    if (from != null && to == null) { const one = timeline.at(from); return one ? { ok: true, at: Sight.hm(from), entry: Sight.describeEntry(one.entry), summary: one.entry.summary, offMinutes: Math.round(one.offMs / 60000) } : { ok: true, entry: null, note: 'Nothing on camera that day.' }; }
+    if (from == null) { const d = new Date(base); d.setHours(0, 0, 0, 0); from = d.getTime(); }
+    if (to == null) to = q.day && q.day !== 'today' ? from + 24 * 60 * 60000 - 1 : t;
+    const list = timeline.range(from, to);
+    return { ok: true, from: Sight.hm(from), to: Sight.hm(to), count: list.length, entries: list.slice(-40).map(Sight.describeEntry) };
+  }
+
   async function loop() {
     if (!running) return;
-    if (!inCycle) { inCycle = true; try { await runCycle(); } catch (e) { log(`loop error ${e.message}`); } inCycle = false; }
+    if (!inCycle) { inCycle = true; try { await (sightOn ? sightCycle() : runCycle()); } catch (e) { log(`loop error ${e.message}`); } inCycle = false; }
     if (running) timer = setTimeout(loop, cfg.visionIntervalMs);
   }
 
@@ -307,9 +439,38 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
       if (patch && typeof patch === 'object') for (const k of Object.keys(patch)) if (k in cfg) cfg[k] = patch[k];
       return { ...cfg };
     },
-    status: () => ({ running, muted, sleeping, lastRemarkTs, recentRemarks: recentRemarks.slice(-5), recentActions: actionLog.slice(-10) }),
-    heard: (text) => { lastHeard = { text: String(text || ''), ts: now() }; },
-    tick: () => runCycle(), // run exactly one heartbeat (used by the dry-run harness)
+    status: () => ({ running, muted, sleeping, lastRemarkTs, recentRemarks: recentRemarks.slice(-5), recentActions: actionLog.slice(-10),
+      sight: sightOn ? { now: cur ? Sight.plain(cur) : null, at: cur ? cur.at : null, focus: cur ? cur.focus : null, lastJudge, dial: attention.dial() } : null }),
+    heard: (text) => {
+      lastHeard = { text: String(text || ''), ts: now() };
+      if (attention && pendingFeedback && now() - pendingFeedback.at <= sightCfg.feedbackMs) {
+        const v = Sight.classifyFeedback(text);
+        if (v != null) attention.feedback(pendingFeedback.kind, v, text);
+        pendingFeedback = null;
+      }
+    },
+    // The renderer actually SAID a camera line (the arbiter let it through).
+    spoke: ({ kind, text } = {}) => {
+      if (!attention || !kind) return { ok: false };
+      attention.spoke(kind);
+      pendingFeedback = { kind, text: String(text || ''), at: now() };
+      return { ok: true };
+    },
+    // ── sight, for the brain and the tools ──
+    sceneLine: () => (sightOn && running && !sleeping ? Sight.sceneLine(cur, timeline, { now: now() }) : ''),
+    sightNow: () => sightNow(),
+    sightTimeline: (q) => sightTimeline(q),
+    sightDial: (level, scope) => (attention ? attention.setDial(level, scope) : { ok: false, error: 'sight is off' }),
+    sightPrefer: (text, remove) => (attention ? attention.prefer(text, remove) : { ok: false, error: 'sight is off' }),
+    sightTaste: () => (attention ? attention.taste() : null),
+    // Act: while the camera sees him on a call or with someone, nudges wait.
+    sightZone: () => {
+      if (!cur || now() - cur.at > 90000) return { zone: false };
+      if (cur.focus === 'call') return { zone: true, why: 'on a call (camera)' };
+      if (cur.focus === 'with someone') return { zone: true, why: 'with someone (camera)' };
+      return { zone: false };
+    },
+    tick: () => (sightOn ? sightCycle() : runCycle()), // run exactly one heartbeat (used by the dry-run harness)
 
     async start(patch) {
       if (patch) this.setConfig(patch);
@@ -324,13 +485,16 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
     },
     stop() {
       if (timer) { clearTimeout(timer); timer = null; }
+      if (timeline) timeline.flush();
       running = false;
       log('STOP');
       send('presence:state', { running: false, muted, sleeping });
       return { ok: true, running: false };
     },
     // STAP 3 — mute/sleep controls (persisted).
-    mute()   { muted = true;  persist(); log('MUTE — watching, silent'); send('presence:state', { running, muted, sleeping }); return { ok: true, muted }; },
+    mute()   {
+      if (attention && pendingFeedback && now() - pendingFeedback.at <= sightCfg.feedbackMs) { attention.feedback(pendingFeedback.kind, -1, 'shut up'); pendingFeedback = null; }
+      muted = true;  persist(); log('MUTE — watching, silent'); send('presence:state', { running, muted, sleeping }); return { ok: true, muted }; },
     unmute() { muted = false; persist(); log('UNMUTE — talking again');  send('presence:state', { running, muted, sleeping }); return { ok: true, muted }; },
     sleep()  { sleeping = true;  persist(); log('SLEEP — fully reactive'); send('presence:state', { running, muted, sleeping }); return { ok: true, sleeping }; },
     wake()   {

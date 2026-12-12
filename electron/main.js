@@ -663,7 +663,8 @@ const nudger = createNudger({
   getEvents: () => info.calendar(8),
   getMail: () => info.waitingMail(48, 7),
   isKnown: (m) => knownPeople(deskFacts.all().map((f) => f.text).join('\n'))(m),
-  zone: () => zoneWatch.status(),
+  // The screen says deep work / a call app; the camera adds "on the phone" and "someone with him".
+  zone: () => { const z = zoneWatch.status(); if (z && z.zone) return z; try { return (presence && presence.sightZone()) || z; } catch (_) { return z; } },
   skip: (n) => deskThreads.isClosedTopic(n.text),
   // Last night's reflection (on the server): a flagged deadline near, a pattern repeating.
   // …and the evening's lesson lines waiting for his OK.
@@ -1665,7 +1666,27 @@ app.whenReady().then(async () => {
     visionModel: CONFIG.ollamaModelVision,
     textModel: CONFIG.ollamaModelFast,
     emit: (channel, payload) => { try { win && win.webContents.send(channel, payload); } catch (_) {} },
+    // SIGHT (services/sight.js): constant awareness of what the camera sees +
+    // his own judgement whether to say something. HANNIBAL_SIGHT=0 = old remarks.
+    sight: {
+      people: () => faceFollow.people(),
+      zone: () => zoneWatch.status(),
+      idle: () => hidIdleSeconds(),
+      events: () => info.calendar(2),
+      threads: () => deskThreads.all().filter((t) => ['open', 'in_progress', 'waiting_on'].includes(t.status)),
+      judge: claudeBrain.enabled() ? (system, user) => claudeBrain.judgeSight(system, user) : null,
+    },
   });
+  // What he sees rides with every turn; the tools read the diary and set the dial.
+  claudeBrain.setSceneProvider(() => presence.sceneLine());
+  ipcMain.handle('presence:spoke', (_e, r) => presence.spoke(r || {}));
+  ipcMain.handle('sight:now', () => presence.sightNow());
+  ipcMain.handle('sight:timeline', (_e, query, from, to, day) => presence.sightTimeline({ query, from, to, day }));
+  ipcMain.handle('sight:chattiness', (_e, level, scope) => {
+    if (level == null || level === 'status') return { ok: true, ...(presence.sightTaste() || {}) };
+    return presence.sightDial(level, scope || 'today');
+  });
+  ipcMain.handle('sight:prefer', (_e, text, remove) => presence.sightPrefer(text, !!remove));
   ipcMain.handle('presence:control', (_e, cmd) => presence.control(cmd));  // mute|unmute|sleep|wake|start|stop
   ipcMain.handle('presence:status', () => presence.status());
   ipcMain.handle('presence:config', (_e, patch) => (patch ? presence.setConfig(patch) : presence.config()));
