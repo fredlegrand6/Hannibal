@@ -47,9 +47,14 @@ const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, '
 const terms = (s) => new Set(norm(s).split(' ').filter((w) => w.length > 1 && !STOP.has(w)));
 // Two lines that say the same thing (word overlap; "same lesson, other words"
 // beyond that is for the nightly reflection to spot).
+// A negation flips a rule ("I never read his messages aloud" vs "I read his
+// messages aloud"): two lines that differ in it are never the same lesson.
+const NEG = /\b(never|not|no|nothing|nobody|without|cannot|dont|doesnt|didnt|wont|cant|shouldnt|isnt|arent|niet|nooit|geen|jamais|pas|nunca)\b/;
+const negated = (s) => NEG.test(norm(s).replace(/(\w)n t\b/g, '$1nt').replace(/\b(\w+) t\b/g, '$1t'));
 function sameLesson(a, b) {
   const x = norm(a); const y = norm(b);
   if (!x || !y) return false;
+  if (negated(a) !== negated(b)) return false;
   if (x === y || (x.length > 20 && (x.includes(y) || y.includes(x)))) return true;
   const A = terms(a); const B = terms(b);
   if (!A.size || !B.size) return false;
@@ -160,6 +165,7 @@ function createLessonStore({ file, now = () => Date.now(), tz = () => process.en
           const l = data.lessons.find((x) => x.id === target);
           if (target && !l) continue;                         // a change to nothing
           if (l && norm(l.text) === norm(text)) continue;     // no change at all
+          if (data.declined.some((d) => sameLesson(d.text, text))) continue;   // Fred said no to this lately
           if (!target) type = 'new';                           // a new rule, proposed
         } else {
           const again = data.lessons.find((l) => (ln.again && l.id === ln.again) || sameLesson(l.text, text));

@@ -148,6 +148,10 @@ const store = (c, extra = {}) => createLessonStore({ file: extra.file || tmp(), 
     assert.ok(k.ok && k.changed.length === 1 && /at most a few times a day/.test(k.changed[0].text));
     s.skip({ items: 'all' });
     assert.ok(s.list().lessons.find((l) => l.id === 'L1').text.includes('treat it as possible'));
+    // a change Fred said no to isn't proposed again (by Hannibal or the reflection)
+    const again = s.propose({ lesson: 'L1', text: 'When Fred says I did something, I believe him.' });
+    assert.ok(!again.ok);
+    assert.strictEqual(s.nightly({ proposals: [{ lesson: 'L1', text: 'When Fred says I did something, I believe him.' }] }).proposed, 0);
     // no change to an unknown lesson
     assert.ok(!s.propose({ lesson: 'L42', text: 'whatever' }).ok);
   });
@@ -225,6 +229,17 @@ const store = (c, extra = {}) => createLessonStore({ file: extra.file || tmp(), 
   await t('sameLesson: same rule in near-same words, not different rules', () => {
     assert.ok(sameLesson(SEED[0].text, 'When Fred says I did or saw something, I treat it as possible and do not deny it.'));
     assert.ok(!sameLesson(SEED[0].text, SEED[1].text));
+    // a negation flips the rule: never the same lesson
+    assert.ok(!sameLesson('When Fred is driving, I never read his incoming messages aloud.', 'When Fred is driving, I read his incoming messages aloud.'));
+    assert.ok(!sameLesson('I don\'t deny what Fred says I saw.', 'I deny what Fred says I saw.'));
+    assert.ok(sameLesson('I don\'t deny what Fred says I saw.', 'I do not ever deny what Fred says I saw.'));
+    const c = clock(EVENING);
+    const s = store(c);
+    s.keep({ text: 'When Fred is driving, I read his incoming messages aloud.' });
+    const k = s.keep({ text: 'When Fred is driving, I never read his incoming messages aloud.' });
+    assert.ok(k.kept && !k.again);
+    s.nightly({});
+    assert.strictEqual(s.list().lessons.length, 4);
   });
 
   await t('catalog: note/keep/skip/propose/forget are ungated housekeeping writes, list is a read', () => {
