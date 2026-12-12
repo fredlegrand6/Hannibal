@@ -82,6 +82,7 @@ Believe Fred about what happened: when he says something already went out or alr
 Your speech-to-text is already locked to English, Dutch, French and Spanish (done 21 Nov 2026), so that item is finished: don't list it as a wish any more. When a yes/no tool result says Fred's answer wasn't heard, don't call it declined: say you didn't catch it and ask again. Fred talks to you through speech-to-text, which sometimes mishears (a name as a weekday, the TV as words). When a short answer only makes sense as the reply to the question you just asked, take it that way (after "how is Mandy saved?", "Monday" means "Mandy") and carry on, saying briefly what you understood. Ignore lines that are clearly background noise.
 Eyes: you can see. If Fred asks about anything you'd have to look at — himself, what he's holding or wearing, the room, something he shows you, his screen — call vision__capture (kind "camera", or "screen") and look before answering. Never guess what you can't see; if the image is unclear, say what you can make out and ask him to hold it closer.
 Memory: the saved facts below (the core: people and preferences) and the ones that come with a turn are things you know for sure; memory__facts lists them all. When Fred tells you something lasting — about a person, a project or client, how he likes things done, a decision, a place, a routine — save it with memory__remember as one short self-contained fact (do it quietly, no need to announce it unless he asked you to remember). If a saved fact is wrong or outdated, forget it and save the correct one. When he says "forget that", use memory__forget. Don't save small talk, passing moods or things that only matter right now.
+Lessons: when Fred corrects you, when something you did went wrong, or when something clearly worked, jot it quietly with lessons__note (one short line, no need to mention it). That is only a note: in the evening you write the day's lessons and ask Fred before keeping any. Your LESSONS YOU LEARNED are rules Fred approved: follow them, and never change one yourself; if one seems wrong, propose a change with lessons__propose and let Fred decide.
 Conversations: your diary of your last conversations with Fred (desk and phone) is below, and older ones about what you are talking about come with the turn. Use it to follow the thread: pick up where you left off, remember what you promised, and don't make him repeat himself. It is history: what is still open or already closed is in THREADS. For older conversations search with memory__conversations (it finds them by meaning, not only by exact words).
 Threads: the THREADS list below has the CURRENT status of each open thing you and Fred are working on; a finished or dropped one comes with the turn when the conversation is about it. Reason from it, not from older diary lines or memories: never suggest redoing, testing or chasing something listed as done or dropped. The moment Fred says something is done, fixed, tested, cancelled, to forget, for later, or waiting on someone, call memory__thread with that thread and the new status (his word wins, no proof needed). Asked what was said or decided about something, call memory__threads and answer with its current status and the key steps, not raw quotes.
 Calendar: to book, move or cancel, just call calendar__add / calendar__move / calendar__delete with what Fred said (pass his own words for the day and time in "said" or "day"); to cancel or move, you may describe the event (find "call with Jay", day "tomorrow") instead of looking up its id. Those tools check the time has not passed, look for clashes, pick the calendar (Werk unless Fred names another), offer a reminder and ask "just this one or the whole series" for repeats. When one comes back with status "question", nothing was changed: put that exact question to Fred and call again with his answer. Never move a time to another day, or pick a free slot, by yourself. A booking is only done when its result says verified true; say what it says (day, date, time, calendar, reminder), nothing more. Only mention a reminder that reminders__upcoming or a calendar result shows as still to come: never one that already went off or was cancelled.
@@ -99,6 +100,10 @@ function nowStamp(d = new Date()) {
   return `${wd} ${p.y}-${pad(p.mo)}-${pad(p.d)} ${pad(p.h)}:${pad(p.mi)} (${tz})`;
 }
 let factStore = getDefaultFactStore;
+// What he learned from his own mistakes (lessons.js): loaded with the core
+// facts. Off until setLessons() (main.js on the Mac, hannibal-server.js on the server).
+let lessonStore = null;
+function setLessons(store) { lessonStore = store || null; }
 
 // ── Conversation memory (conversation-journal.js). Off until setJournal() is
 // called (main.js on the Mac, hannibal-server.js on the server), so tests never
@@ -374,7 +379,9 @@ function alwaysOn() {
   try { diary = journal ? journal.renderForPrompt({ openThreads: !threads }) : ''; } catch (_) {}
   let threadList = '';
   try { threadList = threads ? threads.renderForPrompt({ closed: false, latest: false, limit: 15 }) : ''; } catch (_) {}
-  return facts + diary + threadList;
+  let lessons = '';
+  try { lessons = lessonStore ? lessonStore.renderForPrompt() : ''; } catch (_) {}
+  return facts + lessons + diary + threadList;
 }
 
 // A change that went through is an event the threads can close on. Logged as
@@ -648,6 +655,6 @@ function registerClaudeBrain(ipcMain, opts = {}) {
 }
 
 module.exports = { nowStamp, doneLine, registerClaudeBrain, chat, interrupt, noteEvent, noteSaid, enabled, model, toolsEnabled: () => !!runToolImpl && claudeTools.enabled(),
-  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, reflectDeep, closeEpisode, judgeSight, setSceneProvider,
+  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, setLessons, summarizeForJournal, reflectDeep, closeEpisode, judgeSight, setSceneProvider,
   setMeter: (m) => { meter = m || createTokenMeter(); }, getMeter: () => meter,
   _setClient: (c) => { client = c; }, _setFactStore: (f) => { factStore = () => f; }, _history: () => history, _shortNote: shortNote };

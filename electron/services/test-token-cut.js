@@ -219,6 +219,17 @@ const okTool = async (name) => ({ tool: name.replace(/__/g, '.'), status: 'ok', 
     assert.ok(!reqs[0].fallbacks && !reqs[0].betas, 'Haiku has no server-side fallback');
     assert.strictEqual(reqs[1].fallbacks, 'default');
   });
+  await test('lessons ride in the always-on part with the core facts, right after them', async () => {
+    brain.resetHistory();
+    const reqs = [];
+    brain._setClient(fakeClaude([], reqs));
+    brain.setLessons({ renderForPrompt: () => '\n\nLESSONS YOU LEARNED:\n- [L1] When Fred says I saw something, I don\'t deny it.' });
+    await brain.chat({ system: 'You are Hannibal.', user: 'what is on my calendar tomorrow' }, () => {});
+    brain.setLessons(null);
+    const core = reqs[0].system[1].text;
+    assert.ok(core.indexOf('Jay is Fred') < core.indexOf('LESSONS YOU LEARNED') && /don't deny it/.test(core));
+    assert.ok(/lessons__note/.test(reqs[0].system[0].text) && /never change one yourself/.test(reqs[0].system[0].text));
+  });
   await test('prompt cache layout: persona + guide cached for an hour, the core after it, a marker on the end of the history', async () => {
     brain.resetHistory();
     const reqs = [];
