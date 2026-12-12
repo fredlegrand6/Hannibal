@@ -161,6 +161,27 @@ async function summarizeForJournal(transcriptText, instructions) {
   try { meter.record(msg.model || m, fromApiUsage(msg.usage)); } catch (_) {}
   return (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
+// Sight (sight.js): one small judgement about a moment the camera noticed:
+// say one line or stay quiet. Text only (the local model already described the
+// frame), Sonnet by default (HANNIBAL_SIGHT_JUDGE_MODEL), counted in the meter.
+async function judgeSight(system, user) {
+  const m = process.env.HANNIBAL_SIGHT_JUDGE_MODEL || router.tierConfig().models.sonnet;
+  const msg = await getClient().beta.messages.create({
+    model: m,
+    max_tokens: 300,
+    output_config: { effort: process.env.HANNIBAL_SIGHT_JUDGE_EFFORT || 'low' },
+    system,
+    messages: [{ role: 'user', content: user }],
+  }, { timeout: 30_000 });
+  try { meter.record(msg.model || m, fromApiUsage(msg.usage)); } catch (_) {}
+  return (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
+// What the desk camera sees right now (sight.js sceneLine), added to every
+// turn's situation note. Dropped from the history later (shortNote keeps only
+// the Now/Done lines), so it costs ~100 tokens a turn and never piles up.
+let sceneProvider = null;
+function setSceneProvider(fn) { sceneProvider = typeof fn === 'function' ? fn : null; }
+function sceneNow() { try { return sceneProvider ? String(sceneProvider() || '').trim() : ''; } catch (_) { return ''; } }
 // The nightly reflection (reflection.js): one deep call, NO tools, so it can
 // only think and write text back. Opus by default (HANNIBAL_REFLECT_MODEL),
 // effort HANNIBAL_REFLECT_EFFORT (default high). Counted in the token meter.
@@ -444,7 +465,7 @@ async function chatTurn({ system, context, user, images }, onText, opts, me) {
   // Follow the thread: the threads (with their current status), older diary
   // conversations and saved facts that the last few lines are about, by meaning.
   const recalled = await recallForThread(user);
-  turn.push({ role: 'system', content: [nowLine, happened, String(context || '').trim(), recalled].filter(Boolean).join('\n') });
+  turn.push({ role: 'system', content: [nowLine, happened, String(context || '').trim(), sceneNow(), recalled].filter(Boolean).join('\n') });
 
   // system[0] never changes (cached for an hour); system[1] changes rarely.
   const staticText = String(system || '') + (useTools ? TOOL_GUIDE : '');
@@ -627,6 +648,6 @@ function registerClaudeBrain(ipcMain, opts = {}) {
 }
 
 module.exports = { nowStamp, doneLine, registerClaudeBrain, chat, interrupt, noteEvent, noteSaid, enabled, model, toolsEnabled: () => !!runToolImpl && claudeTools.enabled(),
-  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, reflectDeep, closeEpisode,
+  resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, reflectDeep, closeEpisode, judgeSight, setSceneProvider,
   setMeter: (m) => { meter = m || createTokenMeter(); }, getMeter: () => meter,
   _setClient: (c) => { client = c; }, _setFactStore: (f) => { factStore = () => f; }, _history: () => history, _shortNote: shortNote };
