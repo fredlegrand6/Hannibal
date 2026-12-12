@@ -146,7 +146,8 @@ contextBridge.exposeInMainWorld('hannibal', {
   presenceControl: (cmd) => ipcRenderer.invoke('presence:control', cmd),   // 'mute'|'unmute'|'sleep'|'wake'|'start'|'stop' -> { ok, ... }
   presenceStatus: () => ipcRenderer.invoke('presence:status'),             // -> { running, muted, sleeping, recentActions }
   presenceConfig: (patch) => ipcRenderer.invoke('presence:config', patch), // get / live-set
-  presenceHeard: (text) => ipcRenderer.invoke('presence:heard', text),     // feed last user utterance for conversational context
+  presenceHeard: (text) => ipcRenderer.invoke('presence:heard', text),
+  presenceSpoke: (r) => ipcRenderer.invoke('presence:spoke', r),   // a camera line was actually said ({ kind, text }) → learn from his reaction     // feed last user utterance for conversational context
   onPresenceState: (cb) => ipcRenderer.on('presence:state', (_e, s) => cb(s)),   // { running, muted, sleeping }
   onPresenceRemark: (cb) => ipcRenderer.on('presence:remark', (_e, r) => cb(r)), // { text, interest, ts } → speak gate
   onPresenceAction: (cb) => ipcRenderer.on('presence:action', (_e, a) => cb(a)), // autonomous action log (incl. refusals)

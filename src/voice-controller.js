@@ -4455,7 +4455,10 @@ RULES:
     // Camera remark = companionship chit-chat → lower priority; English, NOT
     // translated. The shared arbiter applies the overlap guards, the heads-down /
     // in-conversation veto, and the global rate-limit.
-    await arbitrate({ source: 'camera', priority: PRIORITY.camera, text: r.text, translate: false, referent: r.referent || '' });
+    const said = await arbitrate({ source: 'camera', priority: PRIORITY.camera, text: r.text, translate: false, referent: r.referent || '',
+      why: r.why || '' });
+    // A sight remark he really said: main watches Fred's reaction to learn what he likes.
+    if (said && r.kind) { try { window.hannibal.presenceSpoke && window.hannibal.presenceSpoke({ kind: r.kind, text: r.text }).catch(() => {}); } catch (_) {} }
   }
   if (window.hannibal && window.hannibal.onPresenceState) {
     window.hannibal.onPresenceState((s) => {
