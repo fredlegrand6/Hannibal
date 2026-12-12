@@ -233,8 +233,12 @@ function createTimeline({ dir = sightDir(), keepDays = 14, now = () => Date.now(
   function sittingSince(ts = now(), gapMs = 5 * MIN) {
     const list = load(dayKey(ts));
     let since = null;
+    let next = null;   // the later entry already walked
     for (let i = list.length - 1; i >= 0; i--) {
       const e = list[i];
+      // No looks for a while (presence stopped/asleep, no camera): that's not proof he sat there.
+      if (next && next.at - (e.until || e.at) > gapMs) break;
+      next = e;
       if (!e.present) { if ((e.until || e.at) - e.at >= gapMs) break; continue; }
       since = e.at;
     }
@@ -344,7 +348,8 @@ function createAttention({ file = path.join(sightDir(), 'attention.json'), now =
     if (lastRemarkAt && t - lastRemarkAt < remarkGapMs / Math.max(dial(), 0.3)) return { go: false, why: 'spoke recently' };
     let list = (moments || []).filter((m) => !(st.said[m.key]) && !(st.lastKind && st.lastKind[m.kind] && t - st.lastKind[m.kind] < kindCooldownMs));
     // No moment, but a calm minute and a while since the last look-in: a chance to connect something.
-    if (!list.length && ['relaxed', 'resting'].includes(cur.focus) && t - (st.lastChance || 0) >= chanceEveryMs / Math.max(dial(), 0.3)) {
+    const contextCool = !(st.lastKind && st.lastKind.context && t - st.lastKind.context < kindCooldownMs);
+    if (!list.length && contextCool && ['relaxed', 'resting'].includes(cur.focus) && t - (st.lastChance || 0) >= chanceEveryMs / Math.max(dial(), 0.3)) {
       list = [{ kind: 'context', key: `chance:${Math.floor(t / chanceEveryMs)}`, what: 'a calm moment; anything worth connecting (a meeting coming, an open topic)?', importance: 0.5, chance: true }];
     }
     if (!list.length) return { go: false, why: 'nothing new' };

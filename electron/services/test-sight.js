@@ -65,10 +65,14 @@ const look = (o = {}) => JSON.stringify({ people: 1, activity: 'computer', postu
     at({ people: 0 });
     clock += MIN; at({});                            // sits down 10:21
     const sat = clock;
-    clock += 60 * MIN; at({ holding: 'coffee' });
+    for (let k = 0; k < 20; k++) { clock += 3 * MIN; at({}); }   // a look every few minutes
+    at({ holding: 'coffee' });
     clock += MIN; at({ people: 0 }); clock += MIN;   // 1 minute away: not a break
     at({});
     assert.strictEqual(tl.sittingSince(clock), sat);
+    // no looks for 3 hours (presence off): not "3 hours without a break"
+    clock += 180 * MIN; at({ holding: 'a pen' });
+    assert.strictEqual(tl.sittingSince(clock), clock);
   });
 
   await t('moments: someone comes in, picks something up, a pause, tired, long sitting, late', async () => {
@@ -103,6 +107,13 @@ const look = (o = {}) => JSON.stringify({ people: 1, activity: 'computer', postu
     clock += 30 * MIN;
     const c = a.gate([], cur('resting'));
     assert.strictEqual(c.go, true); assert.strictEqual(c.moment.kind, 'context');
+    // a context line was just said: no calm-moment chance until its cooldown ends
+    const k = S.createAttention({ file: path.join(tmp(), 'k.json'), now: () => clock, env: {} });
+    k.spoke('context');
+    clock += 10 * MIN;
+    assert.strictEqual(k.gate([], cur('resting')).go, false);
+    clock += 11 * MIN;
+    assert.strictEqual(k.gate([], cur('resting')).go, true);
     // budget: 6 an hour
     for (let i = 0; i < 6; i++) { a.judged({ key: `k${i}` }); }
     clock += 4 * MIN;
