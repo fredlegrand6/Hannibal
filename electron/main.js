@@ -197,6 +197,12 @@ const deskThreads = createThreadStore({
 });
 registerThreads(ipcMain, deskThreads);
 claudeBrain.setThreads(deskThreads);
+// Lessons (services/lessons.js) live on the server; the desk keeps its copy
+// for the prompt (it never seeds or changes them itself) and passes the tools on.
+const { createLessonStore } = require('./services/lessons');
+const deskLessons = createLessonStore({ file: path.join(path.dirname(deskFacts.file), 'lessons.json'), seed: false });
+claudeBrain.setLessons(deskLessons);
+const applyServerLessons = (snap) => { if (snap && deskLessons.replaceAll(snap).ok) console.log('[body] lessons in sync with the server'); };
 // Saved facts by meaning (only the core rides in every prompt; the rest come when they match).
 deskFacts.setEmbed((t) => sharedMemory().embed(t));
 // Tokens and dollars per model per day (token-meter.js); "how much did you cost today?"
@@ -591,6 +597,17 @@ ipcMain.handle('reminders:cancelPlace', (_e, query) => viaServer('reminders.canc
 ipcMain.handle('nav:go', (_e, destination) => viaServer('nav.go', { destination }));
 ipcMain.handle('nav:eta', (_e, destination) => viaServer('nav.eta', { destination }));
 ipcMain.handle('meetings:recent', (_e, limit) => viaServer('meetings.recent', { limit }));
+// Lessons too: the answer carries the server's whole list back for the prompt.
+const lessonsVia = (method, params) => viaServer(method, params).then((r) => {
+  if (r && r.lessons) { applyServerLessons(r.lessons); return r.result || r; }
+  return r;
+});
+ipcMain.handle('lessons:note', (_e, text, kind) => lessonsVia('lessons.note', { text, kind }));
+ipcMain.handle('lessons:list', () => viaServer('lessons.list', {}));
+ipcMain.handle('lessons:keep', (_e, items, text, kind) => lessonsVia('lessons.keep', { items, text, kind }));
+ipcMain.handle('lessons:skip', (_e, items) => lessonsVia('lessons.skip', { items }));
+ipcMain.handle('lessons:propose', (_e, lesson, text, why) => lessonsVia('lessons.propose', { lesson, text, why }));
+ipcMain.handle('lessons:forget', (_e, query) => lessonsVia('lessons.forget', { query }));
 // Hannibal's nightly reflections live on the server (services/reflection.js).
 ipcMain.handle('reflections:latest', (_e, day) => viaServer('reflections.latest', { day }));
 ipcMain.handle('reflections:run', () => viaServer('reflections.run', {}));
@@ -649,7 +666,9 @@ const nudger = createNudger({
   zone: () => zoneWatch.status(),
   skip: (n) => deskThreads.isClosedTopic(n.text),
   // Last night's reflection (on the server): a flagged deadline near, a pattern repeating.
-  extra: () => (linked() ? bodyLink.request('reflections.nudges', {}).then((r) => (r && r.nudges) || []).catch(() => []) : []),
+  // …and the evening's lesson lines waiting for his OK.
+  extra: () => (linked() ? Promise.all(['reflections.nudges', 'lessons.nudges'].map((m) => bodyLink.request(m, {}).then((r) => (r && r.nudges) || []).catch(() => [])))
+    .then((l) => l.flat()) : []),
   // Spoken at the desk, at a quiet moment (the renderer waits up to 10 min for one).
   deliver: (n) => new Promise((resolve) => {
     const id = `n${++nudgeSeq}`;
@@ -1491,6 +1510,8 @@ function startBodyLink() {
         if (ns && ns.keys) nudger.markSaid(ns.keys);
         const j = await bodyLink.request('journal.sync', { episodes: deskJournal.all() });
         const got = deskJournal.merge(j && j.episodes);
+        const ls = await bodyLink.request('lessons.sync', {}).catch(() => null);
+        applyServerLessons(ls && ls.lessons);
         const th = await bodyLink.request('threads.sync', { threads: deskThreads.all() }).catch(() => null);
         if (th && th.threads) deskThreads.merge(th.threads);
         console.log(`[body] diary in sync with the server (${deskJournal.size} conversations${got ? `, ${got} new from the phone` : ''})`);
@@ -1500,6 +1521,7 @@ function startBodyLink() {
       if (name === 'facts') applyServerFacts(data && data.facts);
       if (name === 'journal') deskJournal.merge(data && data.episodes);
       if (name === 'threads') deskThreads.merge(data && data.threads);
+      if (name === 'lessons') applyServerLessons(data && data.lessons);
     })
     .on('close', () => { if (wasLinked) console.warn('[body] link to the server dropped, reconnecting'); wasLinked = false; })
     .on('error', () => {});   // routine connect errors while offline; the reconnect loop handles them

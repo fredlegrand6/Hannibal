@@ -225,6 +225,41 @@ ipc.handle('voice:dropouts', async (_e, hours) => {
   catch (_) { return { ...here, summary: `${here.summary} (The Mac's own log wasn't reachable.)` }; }
 });
 
+// ── lessons (services/lessons.js): Hannibal learns from his own mistakes ──
+// Notes in the day, the evening write-down (HANNIBAL_LESSONS_TIME, 20:00)
+// waits for Fred's OK, the 03:00 reflection dedupes and marks the recurring
+// ones, and the kept lessons load with the core facts from the next morning.
+// The server's copy is the master; every change goes down to the Mac.
+const { createLessonStore, createLessonKeeper } = require(path.join(SERVICES, 'lessons'));
+const lessons = createLessonStore({ file: path.join(CFG.dataDir, 'lessons.json'), tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz() });
+claudeBrain.setLessons(lessons);
+const lessonsChanged = (r) => { if (r && r.ok && hub) hub.notify('lessons', { lessons: lessons.snapshot() }); return r; };
+const lessonKeeper = createLessonKeeper({
+  store: lessons,
+  onChange: () => lessonsChanged({ ok: true }),
+  tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz(),
+  write: (system, user) => claudeBrain.summarizeForJournal(user, system),
+  diaryFor: (day) => {
+    const tz = require(path.join(SERVICES, 'calendar-assist')).fredTz();
+    const dayOf = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date(iso));
+    return journal.all().filter((e) => e.start && dayOf(e.end || e.start) === day).slice(-40);
+  },
+});
+const lessonTools = {
+  note: ({ text, kind } = {}) => lessonsChanged(lessons.note(text, kind)),
+  list: () => lessons.list(),
+  keep: ({ items, text, kind } = {}) => lessonsChanged(lessons.keep({ items, text, kind })),
+  skip: ({ items } = {}) => lessonsChanged(lessons.skip({ items })),
+  propose: ({ lesson, text, why } = {}) => lessonsChanged(lessons.propose({ lesson, text, why })),
+  forget: ({ query } = {}) => lessonsChanged(lessons.forget(query)),
+};
+ipc.handle('lessons:note', (_e, text, kind) => lessonTools.note({ text, kind }));
+ipc.handle('lessons:list', () => lessonTools.list());
+ipc.handle('lessons:keep', (_e, items, text, kind) => lessonTools.keep({ items, text, kind }));
+ipc.handle('lessons:skip', (_e, items) => lessonTools.skip({ items }));
+ipc.handle('lessons:propose', (_e, lesson, text, why) => lessonTools.propose({ lesson, text, why }));
+ipc.handle('lessons:forget', (_e, query) => lessonTools.forget({ query }));
+
 // ── nightly reflection (services/reflection.js): Hannibal thinks, read-only ──
 // At HANNIBAL_REFLECT_TIME (03:00 Fred's time; HANNIBAL_REFLECT=0 = off), and on
 // "reflect now". No tools in that call: it can only write text back.
@@ -234,6 +269,7 @@ const reflector = createReflector({
   tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz(),
   think: (system, user) => claudeBrain.reflectDeep(system, user),
   memory,
+  lessons: { forReflection: () => lessons.forReflection(), nightly: (o) => lessonsChanged(lessons.nightly(o)) },
   gather: makeGatherer({
     journal, threads, facts,
     calendar: (days) => info.calendar(days),
@@ -497,6 +533,15 @@ if (process.env.BODY_LINK_TOKEN) {
         'spots.forget': ({ query } = {}) => spots.forget(query),
         'meetings.find': ({ query } = {}) => meetings.find(query),
         // Reflections live here; the desk asks for them (and its brief uses them).
+        // Lessons live here too; the desk keeps a copy for its prompt.
+        'lessons.sync': () => ({ lessons: lessons.snapshot() }),
+        'lessons.note': (p) => ({ result: lessonTools.note(p), lessons: lessons.snapshot() }),
+        'lessons.list': () => lessonTools.list(),
+        'lessons.keep': (p) => ({ result: lessonTools.keep(p), lessons: lessons.snapshot() }),
+        'lessons.skip': (p) => ({ result: lessonTools.skip(p), lessons: lessons.snapshot() }),
+        'lessons.propose': (p) => ({ result: lessonTools.propose(p), lessons: lessons.snapshot() }),
+        'lessons.forget': (p) => ({ result: lessonTools.forget(p), lessons: lessons.snapshot() }),
+        'lessons.nudges': () => ({ nudges: [lessons.askNudge()].filter(Boolean) }),
         'reflections.latest': ({ day } = {}) => reflector.latest({ day }),
         'reflections.run': () => reflectNow(),
         'reflections.dismiss': ({ item, wrong, why } = {}) => reflector.dismiss({ item, wrong: wrong === true, why }),
@@ -589,7 +634,7 @@ const nudger = createNudger({
   getMail: () => info.waitingMail(48, 7),
   isKnown: (m) => knownPeople(facts.all().map((f) => f.text).join('\n'))(m),
   skip: (n) => threads.isClosedTopic(n.text),
-  extra: () => reflector.nudgeCandidates({ recentTexts: recentTalk() }),
+  extra: () => [...reflector.nudgeCandidates({ recentTexts: recentTalk() }), lessons.askNudge()].filter(Boolean),
   deliver: async (n) => {
     if (hub && hub.linked()) return false;          // the desk has it
     try { await tellFred(`👋 ${n.text}`); return true; } catch (_) { return false; }
@@ -605,6 +650,8 @@ const timers = [
   setInterval(() => brief.tick(), 60000),
   setInterval(fireReminders, 30000),
   setInterval(() => reflector.tick(), 60000),
+  // The evening write-down; a nightly pass of its own if the reflection didn't run.
+  setInterval(() => lessonKeeper.tick(), 60000),
 ];
 // Every 5 minutes. Until Outlook is signed in a run just changes nothing.
 if (info.calendarSync && process.env.HANNIBAL_CAL_SYNC_AUTO !== '0') {

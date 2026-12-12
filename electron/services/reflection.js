@@ -88,10 +88,13 @@ Honesty rules (these matter more than sounding clever):
 
 Optional "watch" on an item lets you bring it up during the day: "until" = local time "YYYY-MM-DD HH:MM" by which it matters (e.g. a meeting start, a deadline), and/or "words" = 1-4 keywords; if Fred talks about them again, the pattern is repeating.
 
+YOUR LESSONS (kept with Fred's OK, listed below if any): read them all. If two or more say the same thing in other words, list their ids under "lessons.duplicates" (the oldest wording stays; you never reword one). If one keeps being broken or needs better words, you may PROPOSE a change under "lessons.proposals" ({"lesson":"L3","text":"new wording","why":"one line"}; lesson empty = a new rule). Proposals are only asked; Fred decides. You never change a lesson yourself.
+
 Reply with JSON only:
 {"headline":"one sentence: the single most important thing for tomorrow",
  "items":[{"kind":"pattern|stale|unprepared|opinion|question","text":"one or two sentences","proposal":"optional offer of a next step","why":"optional one line: why this matters","evidence":[{"type":"thread|conversation|mail|event|reminder|fact|reflection","ref":"exact id or title","note":"optional few words"}],"basis":"observed|inferred|guessed","confidence":0.0,"about_fred":false,"priority":1,"watch":{"until":"","words":[]}}],
- "recheck":[{"id":"earlier item id","verdict":"still_true|resolved|wrong","why":"one line"}]}
+ "recheck":[{"id":"earlier item id","verdict":"still_true|resolved|wrong","why":"one line"}],
+ "lessons":{"duplicates":[["L2","L5"]],"proposals":[{"lesson":"","text":"","why":""}]}}
 priority: 1 = matters tomorrow, 2 = this week, 3 = background.`;
 
 // Pull JSON out of a model reply (code fence or words around it are fine).
@@ -210,6 +213,7 @@ function createReflector({
   gather,                 // async () => { diary, threads, facts, events, reminders, mail, gaps }
   think,                  // async (system, user) => { text, model }
   memory = null,          // { store(text, meta), forget(filter) } (Qdrant)
+  lessons: lessons_ = null,   // lessons.js store: { forReflection(), nightly({ duplicates, proposals }) }
   now = () => Date.now(),
   tz = () => process.env.HANNIBAL_TZ || 'Europe/Amsterdam',
   env = process.env,
@@ -259,6 +263,7 @@ function createReflector({
       + sec('MAIL (unread last 2 days, and mail waiting on Fred)', mail)
       + sec('YOUR OPEN EARLIER ITEMS (re-check each)', earlier)
       + sec('LESSONS (Fred said these were wrong; do not repeat them)', input.lessons && input.lessons.join('\n'))
+      + (input.kept && input.kept.length ? sec('YOUR LESSONS (kept with Fred\'s OK; find duplicates, propose changes only)', input.kept.map((l) => `[${l.id}] (${l.kind}, noted on ${l.days} day(s)${l.recurring ? ', keeps happening' : ''}) ${l.text}`).join('\n')) : '')
       + (input.gaps && input.gaps.length ? sec('NOT AVAILABLE TONIGHT (do not conclude anything from their absence)', input.gaps.join('\n')) : '');
   }
 
@@ -270,6 +275,7 @@ function createReflector({
       const input = await gather();
       input.earlier = openEarlier();
       input.lessons = lessons();
+      try { input.kept = lessons_ && lessons_.forReflection ? lessons_.forReflection() : []; } catch (_) { input.kept = []; }
       const prompt = buildPrompt(input);
       const out = await think(REFLECT_SYSTEM, prompt);
       const raw = parseReflection(out && out.text);
@@ -286,6 +292,12 @@ function createReflector({
       // Re-check verdicts retire earlier items (wrong or resolved).
       for (const c of r.recheck) if (c.verdict !== 'still_true') setStatus(c.id, c.verdict === 'wrong' ? 'proved_wrong' : 'resolved', c.why, { by: 'hannibal' });
       state.lastRun = t0; state.lastDay = day; state.lastShown = r.items.map((i) => i.id); saveState();
+      // The lessons' nightly pass: duplicates out, the recurring ones marked,
+      // the ones Fred kept today switched on. Proposals are only asked.
+      if (lessons_ && lessons_.nightly) {
+        const L = raw.lessons && typeof raw.lessons === 'object' ? raw.lessons : {};
+        try { r.lessons = lessons_.nightly({ duplicates: L.duplicates, proposals: L.proposals }); log('lessons:', JSON.stringify(r.lessons)); } catch (e) { log('lessons pass failed:', e.message); }
+      }
       if (memory && memory.store) {
         for (const i of r.items) {
           memory.store(`Hannibal's reflection ${day} (${i.kind}, ${i.basis}, confidence ${i.confidence}; his own view, not confirmed by Fred): ${i.text}${i.proposal ? ` Proposal: ${i.proposal}` : ''}`,
