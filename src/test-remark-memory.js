@@ -44,6 +44,7 @@ const t = async (name, fn) => { await fn(); n++; console.log('  ok ', name); };
     assert.match(note, /You said this out loud on your own, Fred had not spoken to you: "Nice detail on that box, Fred\."/);
     assert.match(note, /Why: the camera showed: the cardboard box on the desk/);
     assert.match(note, /Never claim he said it/);
+    assert.match(note, /"why did he say …".*"he" is YOU/, 'third person = him (12 Dec: "Why did he say he\'s thinking deep?")');
     assert.match(RM.whyFor('camera', { referent: 'Fred arriving' }), /walked back in/);
     assert.match(RM.whyFor('screen', { what: 'a failing build' }), /screen.*failing build/);
   });

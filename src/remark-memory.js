@@ -81,7 +81,8 @@
     const l = String(line || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     const w = String(why || '').replace(/\s+/g, ' ').trim().slice(0, 160);
     return `You said this out loud on your own, Fred had not spoken to you: "${l}"${w ? `. Why: ${w}` : ''}. `
-      + 'These are your own words: if he asks about it, own it and say what made you say it. Never claim he said it.';
+      + 'These are your own words: if he asks about it, own it and say what made you say it. Never claim he said it. '
+      + 'When Fred asks "why did he say …", "why did Hannibal say …" or quotes these words, "he" is YOU.';
   }
 
   const api = { words, overlap, isRepeat, remember, whyFor, noteText, windowMs };
