@@ -286,6 +286,21 @@ function noteEvent(text) {
   if (pendingNotes.length > 8) pendingNotes = pendingNotes.slice(-8);
   return true;
 }
+// A line Hannibal SPOKE on his own (camera remark, welcome-back, screen help,
+// care ping). Same carry-along as noteEvent, so his next turn has it as his own
+// words with what triggered it ("what box?" → "I said that because the camera
+// showed…"), but not handed to the threads: small talk is not an open topic.
+// text = RemarkMemory.noteText(line, why) from the renderer.
+function noteSaid(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  if (!t) return false;
+  const d = new Date();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  pendingNotes.push(`${hm} ${t}`);
+  if (pendingNotes.length > 8) pendingNotes = pendingNotes.slice(-8);
+  console.log(`[claude] noted own unprompted line: ${t.slice(0, 120)}`);
+  return true;
+}
 // The last few things Fred said, so a follow-up ("and when is his flight?")
 // is looked up with its thread, not on its own words.
 function threadText(user) {
@@ -607,10 +622,11 @@ function registerClaudeBrain(ipcMain, opts = {}) {
   });
   ipcMain.handle('llm:interrupt', () => ({ ok: interrupt() }));
   ipcMain.handle('llm:note', (_e, text) => ({ ok: noteEvent(text) }));
+  ipcMain.handle('llm:said', (_e, text) => ({ ok: noteSaid(text) }));
   ipcMain.handle('llm:reset', () => { history = []; lastTurn = null; saveLive(); return { ok: true }; });
 }
 
-module.exports = { nowStamp, doneLine, registerClaudeBrain, chat, interrupt, noteEvent, enabled, model, toolsEnabled: () => !!runToolImpl && claudeTools.enabled(),
+module.exports = { nowStamp, doneLine, registerClaudeBrain, chat, interrupt, noteEvent, noteSaid, enabled, model, toolsEnabled: () => !!runToolImpl && claudeTools.enabled(),
   resetHistory: () => { history = []; lastTurn = null; saveLive(); }, setJournal, setThreads, summarizeForJournal, reflectDeep, closeEpisode,
   setMeter: (m) => { meter = m || createTokenMeter(); }, getMeter: () => meter,
   _setClient: (c) => { client = c; }, _setFactStore: (f) => { factStore = () => f; }, _history: () => history, _shortNote: shortNote };

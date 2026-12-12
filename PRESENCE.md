@@ -79,3 +79,9 @@ so it goes live only after an **app restart** (Fred's go). Then:
   (reuses the awareness overlap guard) + `presenceHeard` feed.
 
 No new npm deps. No deploy. No LaunchAgent/app restart without Fred's go.
+
+## He knows what he said (12 Dec 2026)
+
+Every line Hannibal says on his own (camera remark, welcome-back greeting, screen help, care ping, reminder, timer) is handed to the Claude brain as his own words with why he said it (`llm:said` → `noteSaid`, text from `src/remark-memory.js`). It rides with Fred's next turn and stays in the history, so "what box?" gets "I said that because the camera showed …", never "you never said that".
+
+The same remark about the same thing is not said again within `HANNIBAL_REMARK_REPEAT_MIN` minutes (default 60): checked in the presence loop (and the vision model is told what it already said) and again in the renderer's arbiter. Log lines: `[presence] repeat — withheld`, `[arbiter] withhold camera (repeat: …)`, `[claude] noted own unprompted line`. Test: `node src/test-remark-memory.js`.
