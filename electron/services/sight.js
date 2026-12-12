@@ -69,6 +69,9 @@ function describePrompt(prev) {
     + ' "summary": "<one plain sentence, present tense, about the person (call him \\"the person\\")>"}';
 }
 
+// Room furniture the model lists anyway: never worth a word (Fred got "nice lampshade" twice).
+const DECOR = /\b(lamps?|lampshades?|light|frames?|picture|painting|art(work)?|poster|curtains?|walls?|furniture|cabinets?|chairs?|desk|table|shelf|shelves|bookcase|window|door|ceiling|rug|carpet|decorati\w*|ornate|ornament|clock|vase|headboard|panel)\b/i;
+
 function parseScene(raw) {
   let j = raw;
   if (typeof raw === 'string') { try { j = JSON.parse(raw); } catch (_) { const m = raw.match(/\{[\s\S]*\}/); try { j = m ? JSON.parse(m[0]) : {}; } catch (__) { j = {}; } } }
@@ -84,7 +87,7 @@ function parseScene(raw) {
     posture: clip(j.posture, 60),
     expression: clip(j.expression, 40).toLowerCase(),
     holding: /^(nothing|none|empty|n\/a|no|null|-)$/i.test(holding) ? '' : holding,
-    objects: (Array.isArray(j.objects) ? j.objects : []).map((o) => clip(o, 40)).filter(Boolean).slice(0, 4),
+    objects: (Array.isArray(j.objects) ? j.objects : []).map((o) => clip(o, 40)).filter((o) => o && !DECOR.test(o)).slice(0, 4),
     change: clip(j.change, 120),
     summary: clip(j.summary, 220),
   };

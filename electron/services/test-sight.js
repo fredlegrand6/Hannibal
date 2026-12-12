@@ -22,6 +22,7 @@ const look = (o = {}) => JSON.stringify({ people: 1, activity: 'computer', postu
     assert.strictEqual(a.activity, 'away');
     assert.strictEqual(S.parseScene('garbage').activity, 'away');
     assert.strictEqual(S.parseScene(look({ activity: 'dancing' })).activity, 'other');
+    assert.deepStrictEqual(S.parseScene(look({ objects: ['a decorative box', 'a lamp', 'coffee mug', 'ornate wooden box', 'parcel'] })).objects, ['coffee mug', 'parcel']);
   });
 
   await t('fuse: face finder + zone + keyboard decide who and how focused', async () => {
