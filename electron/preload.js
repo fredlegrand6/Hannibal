@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('hannibal', {
   computerStop: (why) => ipcRenderer.invoke('computer:stop', why),
   claudeReset: () => ipcRenderer.invoke('llm:reset'),       // forget the running conversation
   claudeNote: (text) => ipcRenderer.invoke('llm:note', text), // tell the brain about something done outside the chat
+  claudeSaid: (text) => ipcRenderer.invoke('llm:said', text), // a line Hannibal spoke on his own (src/remark-memory.js)
   config: () => ipcRenderer.invoke('voice:config'),         // -> { whisperUrl, ollamaUrl, ollamaModel, ... }
   capture: (kind) => ipcRenderer.invoke('voice:capture', kind), // 'screen'|'camera' -> { ok, b64 }
   systemMetrics: () => ipcRenderer.invoke('system:metrics'),    // -> { ok, gpu, mem, cpu, net }

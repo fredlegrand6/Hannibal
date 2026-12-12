@@ -840,8 +840,9 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
   // that may need to interrupt an idle open mic in always-listen mode. Cleanly
   // closes any resting turn first (no transcription), speaks, then returns to
   // rest — all under autonomousSpeaking so the re-arm never fires mid-remark.
-  async function speakAutonomous(line) {
+  async function speakAutonomous(line, why = '') {
     if (!line) return;
+    noteOwnLine(line, why);
     autonomousSpeaking = true;
     try {
       if (phase === 'listening') abortListening();   // drop the open resting turn (no STT)
@@ -850,6 +851,16 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       autonomousSpeaking = false;
       restOrRearm();
     }
+  }
+
+  // Every line he says on his own goes to the brain as HIS words, with why he
+  // said it (src/remark-memory.js). Without this Claude never saw camera
+  // remarks and told Fred "you never said that" (12 Dec 2026).
+  function noteOwnLine(line, why) {
+    try {
+      if (!line || !window.hannibal || !window.hannibal.claudeSaid || !window.RemarkMemory) return;
+      window.hannibal.claudeSaid(window.RemarkMemory.noteText(line, why)).catch(() => {});
+    } catch (_) {}
   }
 
   // ── TRANSCRIBE (Whisper) ──────────────────────────────────────────────────
@@ -3748,7 +3759,7 @@ RULES:
       if (line) {
         lastCarePingTime = now;
         emitModel('system');
-        speakAutonomous(line).catch(() => {});   // cleanly takes the open mic in always-listen mode
+        speakAutonomous(line, hoursWorked >= 12 ? `he had been working for ${Math.round(hoursWorked)} hours` : 'it was past midnight and he was still working').catch(() => {});   // cleanly takes the open mic in always-listen mode
       }
     } catch (e) { console.warn('[care-ping] error', e); }
   }, 30 * 60 * 1000);   // every 30 minutes
@@ -3788,7 +3799,9 @@ RULES:
         while (DUE_TO_SAY.length) {
           const r = DUE_TO_SAY.shift();
           emitModel('system');
-          try { await speakLine(`Fred, reminder: ${r.message || 'you asked me to remind you'}.`); }
+          const said = `Fred, reminder: ${r.message || 'you asked me to remind you'}.`;
+          noteOwnLine(said, 'a reminder Fred had set came due');
+          try { await speakLine(said); }
           catch (_) {}
         }
         autonomousSpeaking = false;
@@ -3809,6 +3822,7 @@ RULES:
           try {
             const minutes = Math.round((t.triggerTs - t.createdTs) / 60000);
             const label = t.label ? `your ${t.label} timer` : `your ${minutes} minute timer`;
+            noteOwnLine(`Fred, ${label} is up.`, 'a timer Fred had set ran out');
             await speakLine(`Fred, ${label} is up.`);
           } catch (_) {}
         }
@@ -4318,8 +4332,18 @@ RULES:
     screenBelief = { working: headsDown, appClass: tick.appClass || '', score: tick.score || 0, ts: Date.now() };
   }
 
-  // candidate = { source:'camera'|'screen', text, priority, translate }. Returns true if it spoke.
+  // What he said on his own lately (src/remark-memory.js): the same remark about
+  // the same thing is not said again within HANNIBAL_REMARK_REPEAT_MIN (60 min).
+  let ownRemarks = [];
+
+  // candidate = { source:'camera'|'screen', text, priority, translate, referent?, why? }. Returns true if it spoke.
   async function arbitrate(candidate) {
+    const RM = window.RemarkMemory;
+    const greeting = /^fred arriving$/i.test(candidate.referent || '');
+    if (RM && !greeting) {
+      const rep = RM.isRepeat(ownRemarks, { text: candidate.text, referent: candidate.referent }, Date.now());
+      if (rep.repeat) { console.log(`[arbiter] withhold ${candidate.source} (repeat: ${rep.why}): "${String(candidate.text).slice(0, 60)}"`); return false; }
+    }
     const state = {
       phase, restfulListen, confirmInFlight, narrating, speaking, autonomousSpeaking,
       vadHeardThisTurn, now: Date.now(),
@@ -4334,7 +4358,9 @@ RULES:
     }
     emitModel('system');
     console.log(`[arbiter] SPEAK ${candidate.source} (prio ${candidate.priority}): "${line}"`);
-    await speakAutonomous(line);
+    if (RM && !greeting) ownRemarks = RM.remember(ownRemarks, { text: candidate.text, referent: candidate.referent }, state.now);
+    const why = candidate.why || (RM ? RM.whyFor(candidate.source, { referent: candidate.referent }) : '');
+    await speakAutonomous(line, why);
     return true;
   }
 
@@ -4381,7 +4407,8 @@ RULES:
     }
     const line = obs.offer || obs.what || 'You seem stuck — want a hand?';
     // screen help is actionable → higher priority; translatable to Fred's language.
-    await arbitrate({ source: 'screen', priority: PRIORITY.screen, text: line, translate: true });
+    await arbitrate({ source: 'screen', priority: PRIORITY.screen, text: line, translate: true,
+      referent: obs.what || '', why: window.RemarkMemory ? window.RemarkMemory.whyFor('screen', { what: obs.what }) : '' });
   }
 
   if (window.hannibal && window.hannibal.onAwarenessState) {
@@ -4428,7 +4455,7 @@ RULES:
     // Camera remark = companionship chit-chat → lower priority; English, NOT
     // translated. The shared arbiter applies the overlap guards, the heads-down /
     // in-conversation veto, and the global rate-limit.
-    await arbitrate({ source: 'camera', priority: PRIORITY.camera, text: r.text, translate: false });
+    await arbitrate({ source: 'camera', priority: PRIORITY.camera, text: r.text, translate: false, referent: r.referent || '' });
   }
   if (window.hannibal && window.hannibal.onPresenceState) {
     window.hannibal.onPresenceState((s) => {

@@ -105,6 +105,9 @@ const READ_ALLOW = new Set([
   'vision.capture', 'world.read', 'world.crypto', 'memory.query',
 ]);
 
+// Same remark about the same thing → not again for an hour (src/remark-memory.js).
+const RemarkMemory = require(path.join(__dirname, '..', '..', '..', 'src', 'remark-memory.js'));
+
 const STORE = path.join(__dirname, '..', '..', '..', 'data', 'presence.json');
 
 function loadState() {
@@ -128,6 +131,7 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
   let lastRemarkTs = 0;
   let lastHeard = null;      // { text, ts } — most recent user utterance (from renderer)
   let lastFrameHash = null;  // perceptual hash of the last RESTING camera frame (change-gate)
+  let recentRemarks = [];    // [{ text, referent, ts }] — what he already said (no repeats, told to the model)
   const actionLog = [];      // ring of autonomous actions, for Fred to review
 
   const send = (channel, payload) => { try { emit && emit(channel, payload); } catch (_) {} };
@@ -182,6 +186,9 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
     if (injAssess) return injAssess(b64, lastHeard);
     const heardCtx = lastHeard && (now() - lastHeard.ts < 30000)
       ? `\nFred just spoke to you: "${lastHeard.text}". You may answer him, but ONLY about what you can actually see.` : '';
+    const recent = recentRemarks.filter((r) => now() - r.ts <= RemarkMemory.windowMs()).slice(-6);
+    const saidCtx = recent.length
+      ? `\nYou ALREADY said these recently. Do NOT say them again and do NOT remark on the same things again (stay quiet instead):\n${recent.map((r) => `- "${r.text}" (about: ${r.referent})`).join('\n')}` : '';
     const sys = 'You are Hannibal, Fred\'s ever-present AI companion in the room, seeing him through a camera. '
       + 'The person is almost always FRED — your user and friend. Talk STRAIGHT to him: second person ("you", "your"), '
       + 'his name naturally, casual spoken English, contractions, short — often just a few words. '
@@ -205,7 +212,7 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
           model: cfg.visionModel, stream: false, format: 'json',
           options: { temperature: cfg.visionTemp }, keep_alive: '30m',
           messages: [
-            { role: 'system', content: sys + heardCtx },
+            { role: 'system', content: sys + heardCtx + saidCtx },
             { role: 'user', content: 'Look at this camera frame. If — and only if — there is a concrete, specific thing you can actually see and point to, name it and say ONE short natural thing directly to Fred about it. Otherwise set notable=false and stay quiet.', images: [b64] },
           ],
         }),
@@ -272,8 +279,12 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
     log(`cycle: notable=${look.notable} interest=${look.interest.toFixed(2)} thr=${threshold.toFixed(2)} `
       + `gapOk=${gapOk} muted=${muted} referent=${JSON.stringify(look.referent).slice(0, 40)} say=${JSON.stringify(look.say).slice(0, 60)}`);
 
-    if (wantSpeak && gapOk && !muted) {
+    const rep = wantSpeak ? RemarkMemory.isRepeat(recentRemarks, { text: look.say, referent: look.referent }, now()) : { repeat: false };
+    if (rep.repeat) {
+      log(`repeat — withheld (${rep.why}): "${look.say}"`);
+    } else if (wantSpeak && gapOk && !muted) {
       lastRemarkTs = now();
+      recentRemarks = RemarkMemory.remember(recentRemarks, { text: look.say, referent: look.referent }, now());
       send('presence:remark', { text: look.say, interest: look.interest, referent: look.referent, ts: now() });
       log(`REMARK → "${look.say}"  (grounded in: ${look.referent})`);
     } else if (wantSpeak && muted) {
@@ -296,7 +307,7 @@ function createPresence({ ollamaUrl, visionModel, textModel, emit, now = () => D
       if (patch && typeof patch === 'object') for (const k of Object.keys(patch)) if (k in cfg) cfg[k] = patch[k];
       return { ...cfg };
     },
-    status: () => ({ running, muted, sleeping, lastRemarkTs, recentActions: actionLog.slice(-10) }),
+    status: () => ({ running, muted, sleeping, lastRemarkTs, recentRemarks: recentRemarks.slice(-5), recentActions: actionLog.slice(-10) }),
     heard: (text) => { lastHeard = { text: String(text || ''), ts: now() }; },
     tick: () => runCycle(), // run exactly one heartbeat (used by the dry-run harness)
 
