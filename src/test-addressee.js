@@ -409,5 +409,21 @@ t('10 Dec 07:28: "Hannibal, yes." in a 9 s TV-filled clip (other 0.99, sim 0.00)
   assert.strictEqual(A.decide({ ...base, text: 'Yes.', speaker: otherAt(0, 0.99), repliesToQuestion: true, lang: 'en' }).action, 'silent', 'no name, other voice: as before');
 });
 
+t('10 Dec 07:34: end of his sentence by sight (mouth moved, then still ~1 s) while the TV keeps the voice detector busy', () => {
+  const now = 100000, start = now - 6000;
+  const fr = (from, to, f) => { const a = []; let i = 0; for (let t = from; t <= to; t += 166) a.push([t, f(i++)]); return a; };
+  const talking = fr(start, now - 1100, (i) => 0.02 + (i % 2 ? 0.05 : 0));
+  const quiet = fr(now - 1000, now - 100, () => 0.02);
+  let r = A.mouthEnd([...talking, ...quiet], { speechStart: start, now });
+  assert.strictEqual(r.ended, true, r.why);
+  r = A.mouthEnd([...talking, ...fr(now - 1000, now - 100, (i) => 0.02 + (i % 2 ? 0.04 : 0))], { speechStart: start, now });
+  assert.strictEqual(r.ended, false, 'still talking');
+  r = A.mouthEnd(fr(start, now - 100, () => 0.02), { speechStart: start, now });
+  assert.strictEqual(r.ended, false, 'mouth never moved (the TV talking, Fred silent)');
+  r = A.mouthEnd([...talking, ...quiet], { speechStart: start, now: now + 2000 });
+  assert.strictEqual(r.ended, false, 'camera frames late');
+  assert.strictEqual(A.mouthEnd([], { speechStart: start, now }).ended, false);
+});
+
 console.log(`${n} passed${process.exitCode ? ', some FAILED' : ''}`);
 

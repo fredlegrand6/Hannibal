@@ -732,6 +732,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
           if (now - recordStart > noSpeechWindow) { console.log(`[voice] no speech this turn (silero) — ${continuousListen ? 'recycling open mic' : 'closing quietly'}`); abortListening(); }
           return;
         }
+        if (mouthDone(vadSpeechStartAt || recordStart)) { stopListening(); return; }
         if (vadSpeechStartAt && now - vadSpeechStartAt > MAX_UTTERANCE_MS) {
           console.log(`[voice] max utterance ${Math.round((now - vadSpeechStartAt) / 1000)}s (silero) — force closing`);
           stopListening();
@@ -774,12 +775,25 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
         return;
       }
 
+      if (mouthDone(speechStartAt)) { stopListening(); return; }
       // Speech has started — end the turn after a trailing pause, then transcribe.
       if (now - lastAboveReleaseAt > SILENCE_MS) {
         console.log('[voice] end of utterance — stopping');
         stopListening();
       }
     }, 100);
+  }
+
+  // His sentence is over by sight (10 Dec): the camera sees only Fred, his mouth
+  // moved and has been still ~1 s, while the TV keeps the voice detector busy.
+  // perfStart is a performance.now() time; camera frames use Date.now().
+  function mouthDone(perfStart) {
+    if (cfg.mouthEnd === false || !perfStart || !roomSight || !window.Addressee.mouthEnd || !aloneNow()) return false;
+    const elapsed = performance.now() - perfStart;
+    if (elapsed < 1200) return false;
+    const r = window.Addressee.mouthEnd(roomSight.mouth || [], { speechStart: Date.now() - elapsed, stillMs: Number(cfg.mouthEndMs) || 1000 });
+    if (r.ended) console.warn(`[voice] end of his sentence by sight after ${(elapsed / 1000).toFixed(1)} s: ${r.why}`);
+    return r.ended;
   }
 
   function stopListening() {
@@ -983,7 +997,7 @@ export async function initVoice(brain, { onPhase, onUser, onAssistant, onModel, 
       roomOthers = others > 0 && t - othersSince >= steadyMs ? others : 0;
       roomAlone = !!(p && p.count === 1); roomSight = p || null;
     } catch (_) { roomOthers = 0; othersSince = null; roomAlone = false; roomSight = null; }
-  }, 700);
+  }, 350);
   // While this line was said: his mouth (moving / still / can't say) and his face.
   // The clip ended a moment ago (Whisper took ~1 s); spk.seconds = its length.
   function sightFor(spk) {

@@ -151,6 +151,25 @@
     const r = Math.round(range * 1000) / 1000;
     return { moving: range >= moving ? true : range < still ? false : null, frames: xs.length, range: r };
   }
+  // END OF HIS SENTENCE BY SIGHT (10 Dec 07:34): with the TV on, the voice
+  // detector hears speech all the time, so a turn only ended when the TV paused
+  // (clips of 6-16 s, Fred waited 5-13 s). When the camera sees only Fred, his
+  // mouth moved during the turn and has been still for stillMs since → he is
+  // done. → { ended, why }
+  function mouthEnd(samples, { speechStart, now = Date.now(), stillMs = 1000, moveThr = 0.025, stillThr = 0.012, minFrames = 4, maxLagMs = 900 } = {}) {
+    const xs = (samples || []).filter((x) => x && Number.isFinite(Number(x[0])) && Number.isFinite(Number(x[1])) && x[0] >= speechStart);
+    if (!xs.length) return { ended: false, why: 'no frames' };
+    const tEnd = Math.max(...xs.map((x) => Number(x[0])));
+    if (now - tEnd > maxLagMs) return { ended: false, why: 'camera frames late' };
+    const before = xs.filter((x) => x[0] < tEnd - stillMs).map((x) => Number(x[1]));
+    const tail = xs.filter((x) => x[0] >= tEnd - stillMs).map((x) => Number(x[1]));
+    if (before.length < 2 || tail.length < minFrames) return { ended: false, why: 'too few frames' };
+    const moved = Math.max(...before) - Math.min(...before);
+    const still = Math.max(...tail) - Math.min(...tail);
+    if (moved < moveThr) return { ended: false, why: `mouth did not move (${moved.toFixed(3)})` };
+    if (still >= stillThr) return { ended: false, why: 'still talking' };
+    return { ended: true, why: `mouth still ${stillMs} ms (moved ${moved.toFixed(3)}, now ${still.toFixed(3)})` };
+  }
   const f2 = (x) => (x == null ? '?' : (Math.round(x * 100) / 100).toFixed(2));
 
   // The decision for one heard line.
@@ -363,7 +382,7 @@
     return `speaker: ${d.speaker} (${(d.speakerScore || 0).toFixed(2)}), addressed: ${d.addressed} (${d.score.toFixed(2)}) → ${d.action}${d.why ? ` [${d.why}]` : ''}${d.guestMode ? ' {guest mode}' : ''}`;
   }
 
-  const api = { decide, voiceBand, shortAnswer, mouthWindow, MOUTH_MOVING, MOUTH_STILL, MOUTH_MIN_FRAMES, VOICE_LOW, VOICE_FRED, whoNote, tagLine, languageRequest, nextReplyLanguage, looksLikeRequest, addressesSomeoneElse, talksAboutHim, CODE, FROM_CODE };
+  const api = { decide, voiceBand, shortAnswer, mouthWindow, mouthEnd, MOUTH_MOVING, MOUTH_STILL, MOUTH_MIN_FRAMES, VOICE_LOW, VOICE_FRED, whoNote, tagLine, languageRequest, nextReplyLanguage, looksLikeRequest, addressesSomeoneElse, talksAboutHim, CODE, FROM_CODE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Addressee = api;
 })(typeof window !== 'undefined' ? window : globalThis);
