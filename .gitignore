@@ -11,6 +11,8 @@ data/conversation-live.json
 data/*.tmp
 data/nudges.json
 data/threads.json
+data/thread-check.json
+data/thread-changes.log
 data/*.vectors.json
 
 # Hannibal's hands: the compiled helper and the action log (may hold typed text)

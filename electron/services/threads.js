@@ -93,8 +93,20 @@ function cleanThread(t) {
     history: (Array.isArray(t.history) ? t.history : []).filter((h) => h && h.event)
       .map((h) => ({ when: Number(h.when) || Date.parse(h.when) || at, event: clip(h.event, 300), source: clip(h.source || 'hannibal', 30) }))
       .slice(-MAX_HISTORY),
+    // Thread checker (thread-checker.js): "unsure, ask Fred" mark, the evidence
+    // that closed it by itself, and evidence Fred overruled (never used again).
+    flag: cleanFlag(t.flag),
+    autoEvidence: (Array.isArray(t.autoEvidence) ? t.autoEvidence : []).map(String).slice(-10),
+    noAuto: (Array.isArray(t.noAuto) ? t.noAuto : []).map(String).slice(-40),
   };
 }
+function cleanFlag(f) {
+  if (!f || !String(f.question || f.why || '').trim()) return null;
+  return { question: clip(f.question, 200), why: clip(f.why, 200), source: clip(f.source, 30), evidence: (Array.isArray(f.evidence) ? f.evidence : []).map(String).slice(0, 6),
+    at: Number(f.at) || 0, askedDay: f.askedDay ? String(f.askedDay).slice(0, 10) : '' };
+}
+// Sources the thread checker writes ("github #112", "mail 14 Dec", "calendar 14 Dec").
+const isAutoSource = (s) => /^(github|mail|calendar)\b/.test(String(s || ''));
 
 const THREADS_PROMPT = `You keep Hannibal's list of THREADS: the things Fred (his principal) and Hannibal (his AI assistant) are working on, each with a current status.
 You get the current threads (JSON), things that happened outside the chat (EVENTS), and the latest conversation.
@@ -201,8 +213,17 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
       return false;   // Fred closed it himself; only Fred reopens it
     }
     let changed = false;
+    if (src === 'fred') {
+      // Fred reopens what the checker closed: that evidence never closes it again.
+      if (status && CLOSED.has(t.status) && !CLOSED.has(status)) {
+        const lastChange = [...t.history].reverse().find((h) => /^(done|dropped)/.test(h.event));
+        if (lastChange && isAutoSource(lastChange.source)) t.noAuto = [...new Set([...t.noAuto, ...t.autoEvidence])].slice(-40);
+      }
+      if (t.flag && (status || u.note)) { t.flag = null; changed = true; }
+    }
     if (status && status !== t.status) {
       t.status = status; changed = true;
+      t.flag = null;
       push(t, `${STATUS_WORDS[status]}${u.note ? `: ${u.note}` : ''}`, src);
     } else if (u.note && u.note !== t.statusNote) {
       push(t, u.note, src); changed = true;
@@ -217,6 +238,46 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
     }
     if (changed) t.updatedAt = now();
     return changed;
+  }
+
+  // The thread checker's change (thread-checker.js). Fred's word wins: no change
+  // when Fred spoke about the thread after the evidence, or reopened it after
+  // this same evidence closed it. Only Hannibal's own thread status changes.
+  //   action: done | note | flag;  evidence: [{ id, when }]
+  function autoChange({ id, action, note, question, why, source, evidence = [] } = {}) {
+    const t = byId(id);
+    if (!t) return { ok: false, skipped: 'no such thread' };
+    const base = { ok: true, id: t.id, title: t.title, from: t.status };
+    if (CLOSED.has(t.status)) return { ...base, skipped: 'already closed' };
+    const ids = evidence.map((e) => String(e.id));
+    if (ids.length && ids.every((x) => t.noAuto.includes(x))) return { ...base, skipped: 'Fred reopened it after this evidence' };
+    const evWhen = Math.max(0, ...evidence.map((e) => Number(e.when) || 0));
+    const lastFred = Math.max(0, ...t.history.filter((h) => h.source === 'fred').map((h) => h.when));
+    if (lastFred && evWhen && lastFred > evWhen) return { ...base, skipped: "Fred said something about it after this evidence (his word wins)" };
+    const src = clip(source || 'auto', 30);
+    if (action === 'done') {
+      t.status = 'done'; t.flag = null; t.autoEvidence = ids;
+      push(t, `done: ${note || 'finished'}`, src);
+      if (note) t.statusNote = clip(note, 300);
+    } else if (action === 'flag') {
+      if (t.flag && ids.length && ids.every((x) => t.flag.evidence.includes(x))) return { ...base, skipped: 'already flagged for this' };
+      t.flag = cleanFlag({ question: question || `Is "${t.title}" finished?`, why: why || note, source: src, evidence: ids, at: now() });
+      push(t, `unsure, ask Fred: ${why || note || question}`, src);
+    } else if (action === 'note') {
+      if (!note || note === t.statusNote) return { ...base, skipped: 'nothing new' };
+      push(t, note, src); t.statusNote = clip(note, 300);
+    } else return { ok: false, skipped: `unknown action ${action}` };
+    t.updatedAt = now();
+    save();
+    log(`${t.title}: ${action} (${src})${note ? ` ${clip(note, 80)}` : ''}`);
+    return { ...base, applied: action, to: t.status };
+  }
+  // The brief asked Fred about these flags today (asked once, never again).
+  function markAsked(ids, day) {
+    let n = 0;
+    for (const id of ids) { const t = byId(id); if (t && t.flag && !t.flag.askedDay) { t.flag.askedDay = day; t.updatedAt = now(); n += 1; } }
+    if (n) save();
+    return n;
   }
 
   // The thread this text is about, by id or meaning (null if none is close enough).
@@ -297,8 +358,9 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
   function lineFor(t) {
     const st = t.status === 'waiting_on' && t.waitingOn ? `waiting on ${t.waitingOn}` : STATUS_WORDS[t.status];
     const l = latest(t);
-    return `- [${t.id}] ${t.title} — ${st}${l ? `; latest (${dayLabel(l.when)}, ${l.source}): ${l.event}` : ''}`;
+    return `- [${t.id}] ${t.title} — ${st}${unsure(t)}${l ? `; latest (${dayLabel(l.when)}, ${l.source}): ${l.event}` : ''}`;
   }
+  const unsure = (t) => (t.flag ? ` — UNSURE, may be finished (${t.flag.why || t.flag.source}${t.flag.askedDay ? `; asked Fred ${t.flag.askedDay}` : ''})` : '');
   // closed=false leaves out the recently-closed list (they come back with a turn
   // only when relevant() finds them, or through memory.threads); latest=false
   // gives just title + status, so the list changes only when a status does.
@@ -307,11 +369,12 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
     const closed = withClosed ? threads.filter((t) => CLOSED.has(t.status) && now() - t.updatedAt <= CLOSED_IN_PROMPT_DAYS * DAY)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12) : [];
     if (!open.length && !closed.length) return '';
-    const line = withLatest ? lineFor : (t) => `- [${t.id}] ${t.title} — ${t.status === 'waiting_on' && t.waitingOn ? `waiting on ${t.waitingOn}` : STATUS_WORDS[t.status]}`;
+    const line = withLatest ? lineFor : (t) => `- [${t.id}] ${t.title} — ${t.status === 'waiting_on' && t.waitingOn ? `waiting on ${t.waitingOn}` : STATUS_WORDS[t.status]}${unsure(t)}`;
     return '\n\nTHREADS (what you and Fred are working on, with the CURRENT status; this beats anything older in the diary or memories):'
       + (open.length ? `\nOPEN:\n${open.map(line).join('\n')}` : '\nOPEN: none')
       + (closed.length ? `\nRECENTLY CLOSED (finished or dropped: don't bring these up, don't suggest testing or redoing them):\n${closed.map((t) => `- ${t.title} — ${STATUS_WORDS[t.status]} ${dayLabel(t.updatedAt)}${t.statusNote ? ` (${t.statusNote})` : ''}`).join('\n')}` : '')
       + (withClosed ? '' : "\nFinished and dropped threads are not listed: one that the conversation is about comes with the turn, with its status (never bring a closed one back up); memory.threads finds any.")
+      + (open.some((t) => t.flag) ? '\nUNSURE threads may already be finished (a merge, a sent mail or the calendar suggests so): never present one as still open or to do; if it matters, ask Fred, but not again once he was asked.' : '')
       + '\nWhen Fred says one is done, dropped, for later or waiting on someone, call memory.thread right away (his word wins). memory.threads finds older ones.';
   }
 
@@ -341,6 +404,7 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
       id: t.id, title: t.title, status: t.status, waiting_on: t.waitingOn || undefined, until: t.until || undefined,
       note: t.statusNote, people: t.people, projects: t.projects, updated: dayLabel(t.updatedAt),
       steps: t.history.slice(-8).map((h) => `${dayLabel(h.when)} (${h.source}): ${h.event}`),
+      ...(t.flag ? { unsure: `may be finished: ${t.flag.why}${t.flag.askedDay ? ` (asked Fred ${t.flag.askedDay})` : ''}` } : {}),
     }));
     return { ok: true, count: out.length, threads: out, ...(out.length ? {} : { note: `no thread about "${q}"` }) };
   }
@@ -370,7 +434,8 @@ function createThreadStore({ filePath, now = () => Date.now(), embed = null, onC
 
   load();
   return {
-    upsert, observe, reconcile, renderForPrompt, relevant, renderRelevant, find, isClosedTopic, merge, match,
+    upsert, observe, reconcile, renderForPrompt, relevant, renderRelevant, find, isClosedTopic, merge, match, autoChange, markAsked,
+    open: () => threads.filter(isActive).map((t) => ({ ...t })),
     all: () => threads.map((t) => ({ ...t })), get existed() { return existed; }, get size() { return threads.length; }, file,
   };
 }
@@ -389,4 +454,4 @@ function registerThreads(ipcMain, store) {
   });
 }
 
-module.exports = { createThreadStore, registerThreads, THREADS_PROMPT, parseUpdates, normStatus, STATUSES };
+module.exports = { createThreadStore, registerThreads, THREADS_PROMPT, parseUpdates, normStatus, STATUSES, isAutoSource };
