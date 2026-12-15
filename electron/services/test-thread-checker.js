@@ -194,6 +194,33 @@ const gh = (pr, stage = 'live', when = T0) => ({ id: `gh:#${pr}:${stage}`, kind:
     assert.strictEqual(s.calls.length, 0);
   });
 
+  await test('calendar: an event that only came into view past midnight is not a new booking (Codex)', async () => {
+    const until = T0 + 14 * DAY - 6 * 3600000;                // the last look read up to local midnight
+    const out = { ok: true, until, events: [{ uid: 'a', title: 'A', ts: T0 + DAY }] };
+    let seen = '';
+    const s = setup({ calendar: async () => out, think: (u) => { seen = u; return '{"changes":[]}'; } });
+    await s.threads.upsert({ title: 'Book the notary', status: 'open' });
+    await s.checker.run();
+    s.time.t += 10 * 60000;
+    out.until = until + DAY;
+    out.events = [{ uid: 'a', title: 'A', ts: T0 + DAY }, { uid: 'old', title: 'Long-standing appointment', ts: until + 3 * 3600000 }, { uid: 'new', title: 'Notary', ts: T0 + 3 * DAY }];
+    await s.checker.run();
+    assert.match(seen, /booked: "Notary"/);
+    assert.ok(!/Long-standing/.test(seen));
+  });
+
+  await test('sent mail: a long list is read on from the last one, nothing skipped (Codex)', async () => {
+    const asked = [];
+    const mail = { sentSince: async (iso) => { asked.push(iso); return asked.length === 1
+      ? { ok: true, more: true, messages: [{ id: 'm1', subject: 'RE: a', sent: '2026-12-13T08:00:00Z', to: [] }] }
+      : { ok: true, messages: [] }; } };
+    const s = setup({ mail });
+    await s.threads.upsert({ title: 'x', status: 'open' });
+    await s.checker.run();
+    await s.checker.run();
+    assert.strictEqual(asked[1], new Date(Date.parse('2026-12-13T08:00:00Z') - 60000).toISOString());
+  });
+
   await test('the Claude pass fails → evidence waits for the next run (3 tries)', async () => {
     let fail = true;
     const s = setup({ think: (u) => { if (fail) throw new Error('overloaded'); return JSON.stringify({ changes: [{ thread: u.match(/"id":"(t-[^"]+)"/)[1], evidence: ['gh:#120:live'], action: 'done', sure: true, note: 'ok' }] }); } });

@@ -121,6 +121,7 @@ function fakeRun(over = {}) {
     await after.startEvidence();
     assert.deepStrictEqual(sent.map((x) => x.id), ['gh:#112:merged', 'gh:#112:live', 'gh:#112:live']);   // outbox, pending, 14-day look-back (deduped on the server)
     assert.ok(sent[1].canClose && !sent[0].canClose);
+    assert.strictEqual(sent[2].when, 1765700000000);                   // look-back keeps the merge time (Fred's later word still wins)
     assert.ok(!after.state.pendingLive && after.state.threadFeedSince && !after.state.threadOutbox);
   });
 

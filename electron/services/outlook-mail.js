@@ -415,10 +415,13 @@ function createOutlookMail(opts = {}) {
   // "decide whether to reply" thread). Read-only.
   async function sentSince(sinceIso, limit = 50) {
     const since = new Date(Date.parse(sinceIso) || now() - 86400000).toISOString();
-    const list = await graph('GET', `/me/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`sentDateTime ge ${since}`)}`
-      + `&$orderby=sentDateTime desc&$top=${Math.min(Math.max(Number(limit) || 50, 1), 100)}&$select=id,conversationId,subject,toRecipients,ccRecipients,sentDateTime,bodyPreview`);
+    // Oldest first, all pages (up to 5); more: true = the caller continues from the last one next time.
+    let page = await graph('GET', `/me/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`sentDateTime ge ${since}`)}`
+      + `&$orderby=sentDateTime asc&$top=${Math.min(Math.max(Number(limit) || 50, 1), 100)}&$select=id,conversationId,subject,toRecipients,ccRecipients,sentDateTime,bodyPreview`);
+    const all = [...(page.value || [])];
+    for (let i = 0; i < 4 && page['@odata.nextLink']; i += 1) { page = await graph('GET', page['@odata.nextLink']); all.push(...(page.value || [])); }
     const who = (r) => ({ name: nameOf(r), address: addrOf(r) });
-    return { ok: true, messages: (list.value || []).map((m) => ({
+    return { ok: true, more: Boolean(page['@odata.nextLink']), messages: all.map((m) => ({
       id: m.id, conversation: m.conversationId || '', subject: m.subject || '', sent: m.sentDateTime,
       to: [...(m.toRecipients || []), ...(m.ccRecipients || [])].map(who), preview: preview(m.bodyPreview, 160),
     })) };

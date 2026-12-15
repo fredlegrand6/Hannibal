@@ -142,7 +142,9 @@ function createThreadChecker(opts = {}) {
         text: clip(`Fred sent a mail${reply ? ' (a reply in an existing mail conversation)' : ' (a new mail, not a reply)'} to ${to || '?'} on ${labelIn(when, tz(), true)}, subject "${m.subject || '(none)'}"${m.preview ? `: ${m.preview}` : ''}`, 700),
       });
     }
-    state.mailSince = started;
+    // Not all read (a very busy stretch): continue from the last one read next time.
+    const last = (r.messages || []).at(-1);
+    state.mailSince = r.more && last && Date.parse(last.sent) ? Date.parse(last.sent) : started;
   }
 
   // ── 3. Calendar: compare with the last look ──
@@ -157,7 +159,9 @@ function createThreadChecker(opts = {}) {
     for (const e of r.events || []) current[calKey(e)] = { uid: e.uid || e.id || '', title: clip(e.title, 120), ts: e.ts, endTs: e.endTs || e.ts + 3600000, repeats: !!e.repeats, location: clip(e.location, 80) };
     const prev = state.cal && state.cal.events;
     const prevAt = (state.cal && state.cal.at) || 0;
-    state.cal = { at, events: current };
+    // Where the last look ended (the calendar reads to local midnight, 14 days on).
+    const prevUntil = (state.cal && state.cal.until) || prevAt + HORIZON_DAYS * DAY - 2 * 3600000;
+    state.cal = { at, events: current, ...(r.until ? { until: r.until } : {}) };
     if (!prev) { log(`calendar snapshot taken (${Object.keys(current).length} events)`); return; }
     const when = (e) => `${labelIn(e.ts, tz(), true)}${e.location ? ` at ${e.location}` : ''}`;
     const add = (id, e, text, canClose, ts) => {
@@ -171,7 +175,7 @@ function createThreadChecker(opts = {}) {
       const moved = Object.entries(prev).find(([pk, p]) => p.uid && p.uid === e.uid && !current[pk]);
       if (moved && !e.repeats) { add(`cal:moved:${k}`, e, `Calendar: "${e.title}" was moved from ${when(moved[1])} to ${when(e)}`, true, at); continue; }
       if (e.uid && prevUids.has(e.uid)) continue;                         // another occurrence of a known series
-      if (e.ts > prevAt + HORIZON_DAYS * DAY - 2 * 3600000) continue;     // only came into view (14 days ahead), not new
+      if (e.ts >= prevUntil) continue;                                    // only came into view (14 days ahead), not new
       add(`cal:booked:${e.uid || k}`, e, `Calendar: new event booked: "${e.title}" on ${when(e)}${e.repeats ? ' (repeating)' : ''}`, true, at);
     }
     for (const [k, p] of Object.entries(prev)) {
