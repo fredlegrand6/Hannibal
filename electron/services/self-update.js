@@ -53,7 +53,21 @@ function summarize(logText) {
   return out;
 }
 
+/** git log --format=%H%x1f%ct%x1f%B%x1e output → [{ sha, at, pr, title }] (merged PRs only). */
+function parseMerges(text) {
+  const out = [];
+  for (const rec of String(text || '').split('\u001e').map((r) => r.trim()).filter(Boolean)) {
+    const [sha, ct, body = ''] = rec.split('\u001f');
+    const lines = body.split('\n').map((l) => l.trim());
+    const m = (lines[0] || '').match(/^Merge pull request #(\d+)/);
+    if (!m || !sha) continue;
+    out.push({ sha: sha.trim(), at: (Number(ct) || 0) * 1000, pr: Number(m[1]), title: lines.slice(1).find(Boolean) || '' });
+  }
+  return out;
+}
+
 // opts: dir (repo), notify(text) -> Promise, idleSeconds() -> s, lastSpokeAt() -> ms,
+//       evidence(items) -> Promise (merged PRs for the server's thread checker),
 //       restart() (quit + reopen), run (for tests), now, log, statePath
 function createSelfUpdate(opts = {}) {
   const dir = opts.dir;
@@ -69,6 +83,45 @@ function createSelfUpdate(opts = {}) {
 
   const state = (() => { try { return JSON.parse(fs.readFileSync(opts.statePath, 'utf8')); } catch (_) { return {}; } })();
   const save = () => { if (!opts.statePath) return; try { fs.writeFileSync(opts.statePath, JSON.stringify(state, null, 2)); } catch (_) {} };
+
+  // ── merged PRs → the server's thread checker (thread-checker.js) ──
+  // stage 'live': running on the server and the desk (a thread may close);
+  // stage 'merged': pulled, not live yet (a note only).
+  async function prEvidence(range, stage, detail) {
+    const listed = await git('log', '--merges', '--first-parent', '--format=%H%x1f%ct%x1f%B%x1e', ...range);
+    const items = [];
+    for (const p of parseMerges(listed.ok ? listed.out : '').slice(0, 40)) {
+      const c = await git('log', '--no-merges', '--format=%s', '-n', '8', `${p.sha}^1..${p.sha}^2`);
+      const commits = c.ok ? c.out.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+      items.push({
+        id: `gh:#${p.pr}:${stage}`, kind: 'github', stage, canClose: stage === 'live', source: `github #${p.pr}`,
+        when: stage === 'live' ? now() : (p.at || now()),
+        text: `GitHub PR #${p.pr} "${p.title}" ${stage === 'live' ? 'is merged and LIVE (running on the server and the desk)' : `is merged, NOT live yet (${detail})`}.${commits.length ? ` Commits: ${commits.join('; ')}` : ''}`.slice(0, 700),
+      });
+    }
+    return items;
+  }
+  async function sendEvidence(items) {
+    if (!opts.evidence) return;
+    const all = [...(state.threadOutbox || []), ...(items || [])];
+    if (!all.length) return;
+    try {
+      await opts.evidence(all);
+      if (state.threadOutbox) { delete state.threadOutbox; save(); }
+    } catch (e) {
+      state.threadOutbox = all.slice(-200); save();     // the server is unreachable: next time
+    }
+  }
+  // At start: merges waiting for this restart are live now; the first time
+  // ever, the last 14 days of merges are checked against the threads.
+  async function startEvidence() {
+    if (!opts.evidence) return;
+    const items = [];
+    if (state.pendingLive) { items.push(...await prEvidence([`${state.pendingLive.from}..${state.pendingLive.to}`], 'live')); delete state.pendingLive; }
+    if (!state.threadFeedSince) { items.push(...await prEvidence(['--since=14.days.ago', 'HEAD'], 'live')); state.threadFeedSince = now(); }
+    save();
+    await sendEvidence(items);
+  }
 
   async function problem(text) {
     log(text);
@@ -89,7 +142,7 @@ function createSelfUpdate(opts = {}) {
       if (!fetched.ok) { log('fetch failed:', fetched.err); return { ok: false, error: 'fetch failed' }; }   // offline: try later, quietly
       const head = (await git('rev-parse', 'HEAD')).out;
       const remote = (await git('rev-parse', 'FETCH_HEAD')).out;
-      if (!head || !remote || head === remote) return { ok: true, upToDate: true };
+      if (!head || !remote || head === remote) { if (state.threadOutbox) await sendEvidence([]); return { ok: true, upToDate: true }; }
       if (!(await git('merge-base', '--is-ancestor', head, remote)).ok) {
         return { ok: true, skipped: 'local commits' };      // the Mac has its own commits: leave it to Fred
       }
@@ -125,6 +178,16 @@ function createSelfUpdate(opts = {}) {
         serverNote = ' The server is updated.';
       }
       state.version = remote; state.at = now(); save();
+      if (opts.evidence) {
+        if (what.desk) {
+          state.pendingLive = { from: (state.pendingLive && state.pendingLive.from) || head, to: remote }; save();
+          await sendEvidence(await prEvidence([`${head}..${remote}`], 'merged', `${what.server ? 'server updated, ' : ''}the desk restarts with it once Fred is away`));
+        } else if (what.server) {
+          await sendEvidence(await prEvidence([`${head}..${remote}`], 'live'));
+        } else {
+          await sendEvidence(await prEvidence([`${head}..${remote}`], 'merged', 'iPhone app or docs only: live once the app is rebuilt on the phone'));
+        }
+      }
       if (what.desk) {
         pendingRestart = { summary };
         try { await opts.notify(`🔧 I updated myself: ${summary}.${serverNote} I'll restart at the desk once you're away from the Mac.`); } catch (_) {}
@@ -151,6 +214,7 @@ function createSelfUpdate(opts = {}) {
   function start() {
     if (process.env.HANNIBAL_AUTO_UPDATE === '0') { log('off (HANNIBAL_AUTO_UPDATE=0)'); return; }
     const tick = () => check().catch((e) => log('check failed:', e.message));
+    timers.push(setTimeout(() => startEvidence().catch((e) => log('thread evidence failed:', e.message)), 60e3));
     timers.push(setTimeout(tick, 90e3));
     timers.push(setInterval(tick, EVERY_MS));
     timers.push(setInterval(maybeRestart, 60e3));
@@ -158,7 +222,7 @@ function createSelfUpdate(opts = {}) {
   }
   function stop() { for (const t of timers) { clearTimeout(t); clearInterval(t); } timers = []; }
 
-  return { check, maybeRestart, start, stop, _pending: () => pendingRestart };
+  return { check, maybeRestart, start, stop, startEvidence, _pending: () => pendingRestart, get state() { return state; } };
 }
 
-module.exports = { createSelfUpdate, classify, summarize };
+module.exports = { createSelfUpdate, classify, summarize, parseMerges };

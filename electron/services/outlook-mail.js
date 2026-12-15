@@ -411,6 +411,19 @@ function createOutlookMail(opts = {}) {
     return { ok: true, messages: items };
   }
 
+  // What Fred sent since a time (thread-checker.js: a reply can close a
+  // "decide whether to reply" thread). Read-only.
+  async function sentSince(sinceIso, limit = 50) {
+    const since = new Date(Date.parse(sinceIso) || now() - 86400000).toISOString();
+    const list = await graph('GET', `/me/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`sentDateTime ge ${since}`)}`
+      + `&$orderby=sentDateTime desc&$top=${Math.min(Math.max(Number(limit) || 50, 1), 100)}&$select=id,conversationId,subject,toRecipients,ccRecipients,sentDateTime,bodyPreview`);
+    const who = (r) => ({ name: nameOf(r), address: addrOf(r) });
+    return { ok: true, messages: (list.value || []).map((m) => ({
+      id: m.id, conversation: m.conversationId || '', subject: m.subject || '', sent: m.sentDateTime,
+      to: [...(m.toRecipients || []), ...(m.ccRecipients || [])].map(who), preview: preview(m.bodyPreview, 160),
+    })) };
+  }
+
   // ── writes (only reached after Fred's yes) ──
   async function seen(uid) {
     await graph('PATCH', `/me/messages/${mid(uid)}`, { isRead: true });
@@ -459,7 +472,7 @@ function createOutlookMail(opts = {}) {
     tokenFile,
     graph, whoAmI, grantedScopes,   // for microsoft365.js and calendar-sync.js (they throw; wrap them)
     connect, connectBrowser, status: safe(status),
-    inbox: safe(inbox), readBody: safe(readBody), triage: safe(triage), waiting: safe(waiting),
+    inbox: safe(inbox), readBody: safe(readBody), triage: safe(triage), waiting: safe(waiting), sentSince: safe(sentSince),
     seen: safe(seen), reply: safe(reply), write: safe(write),
   };
 }

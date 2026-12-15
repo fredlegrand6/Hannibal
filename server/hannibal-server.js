@@ -289,6 +289,21 @@ const reflectNow = async () => {
   const x = reflector.latest();
   return { ...x, note: 'Fresh reflection. Give Fred the headline and the top one or two items in plain words, then ask the first open question.' };
 };
+// Threads follow what really happened (services/thread-checker.js): GitHub
+// merges/deploys (from the desk), mail Fred sent, the calendar; every 10 min
+// and right before the brief. Only Hannibal's own thread status changes.
+const { createThreadChecker } = require(path.join(SERVICES, 'thread-checker'));
+const threadCheck = createThreadChecker({
+  threads,
+  think: (system, user) => claudeBrain.summarizeForJournal(user, system),
+  mail: { sentSince: (iso) => info.outlook.sentSince(iso) },
+  calendar: (days) => info.calendar(days),
+  statePath: path.join(CFG.dataDir, 'thread-check.json'),
+  logPath: path.join(CFG.dataDir, 'thread-changes.log'),
+  tz: () => require(path.join(SERVICES, 'calendar-assist')).fredTz(),
+});
+threadCheck.start();
+ipc.handle('threads:changes', (_e, query, days) => threadCheck.changes({ query, days }));
 ipc.handle('reflections:latest', (_e, day) => reflector.latest({ day }));
 ipc.handle('reflections:run', () => reflectNow());
 ipc.handle('reflections:dismiss', (_e, item, wrong, why) => reflector.dismiss({ item, wrong: wrong === true || wrong === 'true', why }));
@@ -450,7 +465,7 @@ const brief = createBriefScheduler({
       const r = await claudeBrain.chat({
         system: PERSONA,
         context: [serverContext(), PHONE_CONTEXT, 'This brief is sent to his phone as text and a voice note.'].join('\n\n'),
-        user: job.prompt + briefNote(reflector.forBrief()),
+        user: job.prompt + briefNote(reflector.forBrief()) + await threadCheck.forBrief().catch(() => ''),
       }, null, { runTool: (name, input) => runTool(name, input, { confirmer: async () => false }) });  // read-only: any write is declined
       if (r && r.ok && r.text) {
         await tellFred(`☀️ Morning brief\n\n${r.text}`, { voice: true });
@@ -545,7 +560,14 @@ if (process.env.BODY_LINK_TOKEN) {
         'reflections.latest': ({ day } = {}) => reflector.latest({ day }),
         'reflections.run': () => reflectNow(),
         'reflections.dismiss': ({ item, wrong, why } = {}) => reflector.dismiss({ item, wrong: wrong === true, why }),
-        'reflections.brief': () => ({ note: briefNote(reflector.forBrief()) }),
+        'reflections.brief': async () => ({ note: briefNote(reflector.forBrief()) + await threadCheck.forBrief().catch(() => '') }),
+        // The desk's self-update: merged PRs and when they are live.
+        'threads.evidence': ({ items } = {}) => {
+          const r = threadCheck.addEvidence(items);
+          if (r.added) { console.log(`[thread-check] ${r.added} GitHub item(s) from the desk`); setTimeout(() => threadCheck.run({ reason: 'github' }), 5000); }
+          return r;
+        },
+        'threads.changes': ({ query, days } = {}) => threadCheck.changes({ query, days }),
         'reflections.nudges': () => ({ nudges: reflector.nudgeCandidates({ recentTexts: recentTalk() }) }),
         'meetings.retry': ({ query } = {}) => meetings.retry(query),
         'nav.eta': ({ destination } = {}) => nav.eta(destination),

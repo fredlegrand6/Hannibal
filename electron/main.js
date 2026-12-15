@@ -67,6 +67,8 @@ function startSelfUpdate() {
         if (linked()) { await bodyLink.request('phone.notify', { text, voice: false }); return; }
         if (telegram) await telegram.notify(text);
       },
+      // Merged PRs and when they are live → the server's thread checker.
+      evidence: (items) => (linked() ? bodyLink.request('threads.evidence', { items }) : Promise.reject(new Error('the server is not linked'))),
       // Quit and reopen through the Login Item app, same as a manual restart.
       restart: () => {
         const sh = `sleep 2; cd ${JSON.stringify(dir)} && ./start.sh --stop >/dev/null 2>&1; sleep 2; open ~/Applications/Hannibal.app 2>/dev/null || ./start.sh`;
@@ -610,6 +612,8 @@ ipcMain.handle('lessons:propose', (_e, lesson, text, why) => lessonsVia('lessons
 ipcMain.handle('lessons:forget', (_e, query) => lessonsVia('lessons.forget', { query }));
 // Hannibal's nightly reflections live on the server (services/reflection.js).
 ipcMain.handle('reflections:latest', (_e, day) => viaServer('reflections.latest', { day }));
+// Automatic thread changes (server, services/thread-checker.js): "why did you close X?"
+ipcMain.handle('threads:changes', (_e, query, days) => viaServer('threads.changes', { query, days }));
 ipcMain.handle('reflections:run', () => viaServer('reflections.run', {}));
 ipcMain.handle('reflections:dismiss', (_e, item, wrong, why) => viaServer('reflections.dismiss', { item, wrong: wrong === true || wrong === 'true', why }));
 ipcMain.handle('meetings:find', (_e, query) => viaServer('meetings.find', { query }));
@@ -1490,7 +1494,7 @@ function startBodyLink() {
   bodyLink = new BrainClient({
     url: process.env.HANNIBAL_BODY_URL || 'ws://100.99.70.113:8790',
     token, bodyId: 'mac', reconnect: true,
-    timeouts: { default: 20000, 'reflections.run': 300000 },
+    timeouts: { default: 20000, 'reflections.run': 300000, 'reflections.brief': 150000 },
   });
   bodyLink
     .setHandler('body.invoke', async ({ tool, params }) => {

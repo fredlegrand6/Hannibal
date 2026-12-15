@@ -98,5 +98,31 @@ function fakeRun(over = {}) {
     assert.match(told2[0], /server deploy failed: ssh: connect to host GEX131: timed out/);
   });
 
+  await test('merged PRs go to the thread checker: merged now, live after the restart, 14 days once', async () => {
+    const f = fakeRun({ files: 'src/voice-controller.js' });
+    const base = f.run;
+    const run = async (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'log' && args.includes('--first-parent')) return { ok: true, out: 'm1\u001f1765700000\u001fMerge pull request #112 from fred/x\n\nConstant sight\u001e', err: '' };
+      if (cmd === 'git' && args[0] === 'log' && args.includes('--no-merges')) return { ok: true, out: 'Sight: leave furniture out\nConstant sight', err: '' };
+      return base(cmd, args);
+    };
+    const sent = []; let down = true;
+    const statePath = require('path').join(require('os').tmpdir(), `su-${Date.now()}.json`);
+    const mk = () => createSelfUpdate({ dir: '/x', run, statePath, notify: async () => {}, restart: () => {}, log: () => {},
+      evidence: async (items) => { if (down) throw new Error('not linked'); sent.push(...items); } });
+    const u = mk();
+    await u.check();
+    assert.strictEqual(sent.length, 0);                                // server unreachable: kept
+    assert.strictEqual(u.state.threadOutbox[0].id, 'gh:#112:merged');
+    assert.match(u.state.threadOutbox[0].text, /NOT live yet[\s\S]*Commits: Sight: leave furniture out; Constant sight/);
+    assert.deepStrictEqual(u.state.pendingLive, { from: 'aaa1111', to: 'bbb2222' });
+    down = false;
+    const after = mk();                                                // the desk restarted with the new code
+    await after.startEvidence();
+    assert.deepStrictEqual(sent.map((x) => x.id), ['gh:#112:merged', 'gh:#112:live', 'gh:#112:live']);   // outbox, pending, 14-day look-back (deduped on the server)
+    assert.ok(sent[1].canClose && !sent[0].canClose);
+    assert.ok(!after.state.pendingLive && after.state.threadFeedSince && !after.state.threadOutbox);
+  });
+
   console.log(process.exitCode ? 'some FAILED' : `${passed} passed`);
 })();
