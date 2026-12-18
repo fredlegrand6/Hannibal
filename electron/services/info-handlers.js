@@ -224,7 +224,8 @@ async function fetchCalendar(days) {
       }
     } catch (_) {}
   }
-  return { ok: true, events: list, ...(partial ? { partial: true } : {}) };
+  // until: where this look ended (thread-checker.js tells a new booking from one that only came into view).
+  return { ok: true, events: list, until: end.getTime(), ...(partial ? { partial: true } : {}) };
 }
 ipcMain.handle('calendar:events', (_e, days) => fetchCalendar(days));
 

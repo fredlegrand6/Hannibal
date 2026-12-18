@@ -87,7 +87,9 @@ function createSelfUpdate(opts = {}) {
   // ── merged PRs → the server's thread checker (thread-checker.js) ──
   // stage 'live': running on the server and the desk (a thread may close);
   // stage 'merged': pulled, not live yet (a note only).
-  async function prEvidence(range, stage, detail) {
+  // historical: the 14-day look-back keeps each PR's own merge time (not
+  // now), so a word Fred said about the thread after that still wins.
+  async function prEvidence(range, stage, detail, { historical = false } = {}) {
     const listed = await git('log', '--merges', '--first-parent', '--format=%H%x1f%ct%x1f%B%x1e', ...range);
     const items = [];
     for (const p of parseMerges(listed.ok ? listed.out : '').slice(0, 40)) {
@@ -95,7 +97,7 @@ function createSelfUpdate(opts = {}) {
       const commits = c.ok ? c.out.split('\n').map((l) => l.trim()).filter(Boolean) : [];
       items.push({
         id: `gh:#${p.pr}:${stage}`, kind: 'github', stage, canClose: stage === 'live', source: `github #${p.pr}`,
-        when: stage === 'live' ? now() : (p.at || now()),
+        when: stage === 'live' && !historical ? now() : (p.at || now()),
         text: `GitHub PR #${p.pr} "${p.title}" ${stage === 'live' ? 'is merged and LIVE (running on the server and the desk)' : `is merged, NOT live yet (${detail})`}.${commits.length ? ` Commits: ${commits.join('; ')}` : ''}`.slice(0, 700),
       });
     }
@@ -118,7 +120,7 @@ function createSelfUpdate(opts = {}) {
     if (!opts.evidence) return;
     const items = [];
     if (state.pendingLive) { items.push(...await prEvidence([`${state.pendingLive.from}..${state.pendingLive.to}`], 'live')); delete state.pendingLive; }
-    if (!state.threadFeedSince) { items.push(...await prEvidence(['--since=14.days.ago', 'HEAD'], 'live')); state.threadFeedSince = now(); }
+    if (!state.threadFeedSince) { items.push(...await prEvidence(['--since=14.days.ago', 'HEAD'], 'live', '', { historical: true })); state.threadFeedSince = now(); }
     save();
     await sendEvidence(items);
   }
