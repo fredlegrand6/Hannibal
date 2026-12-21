@@ -149,10 +149,44 @@ function createFaceFollow({
   camera = process.env.HANNIBAL_CAMERA || 'OBSBOT', fps = 6,
   root = path.join(__dirname, '..', '..'), log = (...a) => console.log('[follow]', ...a),
   onArrive = null,   // ({ awayMs }) → when Fred walks in after being away
+  // async () → names of the cameras attached now. The face finder falls back to
+  // another camera when the OBSBOT is not there yet (slow after the Mac starts or
+  // wakes). It then stayed on the MacBook camera all day, nothing streamed from
+  // the OBSBOT and it went to sleep (21 Dec). With this, the list is checked every
+  // recheckMs and the face finder moves back to the OBSBOT once it shows up.
+  listCameras = null,
+  recheckMs = Number(process.env.HANNIBAL_CAMERA_RECHECK_MS) || 30000,
+  // No picture for this long (camera unplugged, asleep, taken by another app):
+  // restart the face finder so it opens the camera again.
+  stallMs = Number(process.env.HANNIBAL_FOLLOW_STALL_MS) || 30000,
 } = {}) {
   const src = path.join(root, 'native', 'face-follow', 'FaceFollow.swift');
   const bin = path.join(root, 'native', 'face-follow', 'face-follow');
   let child = null, ctl = null, sock = null, wanted = false, restartTimer = null;
+  let usingCamera = '';     // what the face finder opened ("camera: …" on its stderr)
+  let lastFrameAt = 0;      // last line from the face finder
+  let checkTimer = null, checking = false;
+  const byName = !/^\d+$/.test(String(camera));
+  const isWanted = (name) => String(name).toLowerCase().includes(String(camera).toLowerCase());
+  const onFallback = () => byName && usingCamera && !isWanted(usingCamera);
+
+  function restartChild(why) {
+    if (!child) return;
+    log(why);
+    try { child.stdin.end(); child.kill(); } catch (_) {}   // exit handler restarts it in 5 s
+  }
+
+  async function check() {
+    if (!child || checking) return;
+    if (Date.now() - lastFrameAt > stallMs) { restartChild(`no picture from ${usingCamera || 'the camera'} for ${Math.round(stallMs / 1000)} s; opening it again`); return; }
+    if (!onFallback()) return;
+    if (!listCameras) { restartChild(`on ${usingCamera}, not the ${camera}; trying again`); return; }
+    checking = true;
+    try {
+      const names = (await listCameras()) || [];
+      if (names.some((n) => isWanted(n) && !/capture screen/i.test(n))) restartChild(`the ${camera} is there again; switching from ${usingCamera} to it`);
+    } catch (_) {} finally { checking = false; }
+  }
   let seen = { faces: 0, bodies: 0, at: 0 };   // last frame: how many people the camera sees
   // Who is talking, by sight (10 Dec): mouth movement + Fred's face prints.
   const sight = require('./face-sight').createSight();
@@ -185,9 +219,14 @@ function createFaceFollow({
     ctl = createFollowController();
     const arrival = createArrivalWatch();
     child = spawn(bin, [camera, String(fps)], { stdio: ['pipe', 'pipe', 'pipe'] });
+    usingCamera = ''; lastFrameAt = Date.now();
+    clearInterval(checkTimer);
+    checkTimer = setInterval(check, recheckMs);
+    if (checkTimer.unref) checkTimer.unref();
     let buf = '';
     child.stdout.on('data', (d) => {
       buf += d;
+      lastFrameAt = Date.now();
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
@@ -205,10 +244,19 @@ function createFaceFollow({
         } catch (_) {}
       }
     });
-    child.stderr.on('data', (d) => log(String(d).trim()));
+    child.stderr.on('data', (d) => {
+      const text = String(d).trim();
+      const m = /^camera: (.+)$/m.exec(text);
+      if (m) {
+        usingCamera = m[1].trim();
+        if (onFallback()) { log(`camera: ${usingCamera} (no ${camera} yet, checking again every ${Math.round(recheckMs / 1000)} s)`); return; }
+      }
+      log(text);
+    });
     child.on('exit', (code) => {
       if (ctl) send(ctl.halt());
       child = null;
+      clearInterval(checkTimer); checkTimer = null;
       if (wanted) { log(`face finder stopped (${code}); restarting in 5s`); restartTimer = setTimeout(start, 5000); }
     });
     log('on: Hannibal keeps the camera on you');
@@ -218,6 +266,7 @@ function createFaceFollow({
   function stop() {
     wanted = false;
     clearTimeout(restartTimer);
+    clearInterval(checkTimer); checkTimer = null;
     if (ctl) send(ctl.halt());
     // Belt and braces: zero every direction.
     send(Object.keys(ADDR).map((dir) => ({ dir, speed: 0 })));
@@ -245,7 +294,7 @@ function createFaceFollow({
     });
   }
 
-  return { start, stop, people, learnFace: () => faceCommand('learn'), forgetFace: () => faceCommand('forget'), running: () => !!child };
+  return { start, stop, people, learnFace: () => faceCommand('learn'), forgetFace: () => faceCommand('forget'), running: () => !!child, camera: () => usingCamera };
 }
 
 module.exports = { createFollowController, createFaceFollow, createArrivalWatch, greetingFor, DEFAULTS };

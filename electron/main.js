@@ -38,7 +38,7 @@ const { createTelegramBridge, makeWhisperTranscriber } = require('./services/tel
 const { createQdrantMemory, registerMemoryIpc } = require('./services/qdrant-memory');
 const { registerInfo } = require('./services/info-handlers');
 const { createVoiceIO } = require('./services/voice-io');   // his voice + ears on Apple's echo cancelling
-const { createCameraPicker } = require('./services/camera-device');
+const { createCameraPicker, listDevices: listVideoDevices } = require('./services/camera-device');
 const { createFaceFollow, greetingFor } = require('./services/face-follow');
 installToolTap(ipcMain);
 
@@ -264,6 +264,9 @@ registerWorld(ipcMain);    // 'world:crypto' (after registerControls so EYES can
 // Hannibal turns the OBSBOT himself to keep Fred in frame (services/face-follow.js).
 const faceFollow = createFaceFollow({
   oscMessage: cameraOsc.oscMessage, port: cameraCfg.port, host: cameraCfg.host,
+  // Which cameras are attached now, so the face finder can move back to the
+  // OBSBOT if it had to start on another camera (camera-device.js).
+  listCameras: async () => (await listVideoDevices(CONFIG.ffmpeg)).map((d) => d.name),
   // Fred walked in after 10+ min away (HANNIBAL_GREET_AWAY_MIN): say hello. Goes
   // through the same speak gate as camera remarks (mute/sleep/in-conversation).
   onArrive: ({ awayMs }) => {
