@@ -79,3 +79,31 @@ t('left over the top edge: keeps turning to search, then gives up', () => {
 });
 
 console.log(`\n${n} passed`);
+
+// Fell back to the MacBook camera at start-up (the OBSBOT was slow to show up):
+// once the OBSBOT is listed, the face finder is reopened on it (21 Dec).
+(async () => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { createFaceFollow } = require('./face-follow');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ff-'));
+  const dir = path.join(root, 'native', 'face-follow'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'FaceFollow.swift'), '');
+  const flag = path.join(root, 'obsbot-there');
+  const bin = path.join(dir, 'face-follow');
+  fs.writeFileSync(bin, `#!/bin/sh\nif [ -f "${flag}" ]; then echo "camera: OBSBOT Tiny 3 StreamCamera" >&2; else echo "camera: Camera MacBook Pro" >&2; fi\nwhile true; do echo '{"faces":[],"bodies":[]}'; sleep 0.05; done\n`);
+  fs.chmodSync(bin, 0o755);
+  const logs = [];
+  let listed = ['Camera MacBook Pro'];
+  const ff = createFaceFollow({ oscMessage: () => Buffer.alloc(0), root, log: (...a) => logs.push(a.join(' ')),
+    listCameras: async () => listed, recheckMs: 200, stallMs: 60000 });
+  await ff.start();
+  await new Promise((r) => setTimeout(r, 500));
+  assert.strictEqual(ff.camera(), 'Camera MacBook Pro');
+  assert.ok(logs.some((l) => /no OBSBOT yet/.test(l)), 'says it is on a fallback');
+  listed = ['Camera MacBook Pro', 'OBSBOT Tiny 3 StreamCamera']; fs.writeFileSync(flag, '');
+  await new Promise((r) => setTimeout(r, 6000));   // re-check + 5 s restart
+  assert.strictEqual(ff.camera(), 'OBSBOT Tiny 3 StreamCamera');
+  ff.stop();
+  console.log('  ✓ moves back to the OBSBOT once it shows up');
+  process.exit(process.exitCode || 0);
+})().catch((e) => { console.error(`  ✗ moves back to the OBSBOT\n${e.stack}`); process.exitCode = 1; process.exit(1); });
