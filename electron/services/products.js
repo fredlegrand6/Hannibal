@@ -79,6 +79,13 @@ function createProductStore({ file, now = () => Date.now() } = {}) {
     const { monthly, ...rest } = p;
     return { ...Object.fromEntries(Object.entries(rest).filter(([k, v]) => v !== '' && k !== 'on')), earning: monthly > 0 };
   };
+  // All or nothing: a refused change (or a failed save) leaves no trace.
+  const whole = (fn) => (...args) => {
+    const before = JSON.stringify(load());
+    let r; try { r = fn(...args); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r.ok) state = JSON.parse(before);
+    return r;
+  };
   return {
     file,
     snapshot: () => JSON.parse(JSON.stringify(load())),
@@ -93,7 +100,7 @@ function createProductStore({ file, now = () => Date.now() } = {}) {
       return { ok: true, per_month_eur: on.reduce((a, p) => a + p.monthly, 0), products: on.map((p) => ({ name: p.name, per_month_eur: p.monthly, updated: p.updated || 'first filled in 2027-01-01' })),
         note: 'Roughly, as Fred last told you; not live from a bank or Stripe.' };
     },
-    update(ch = {}) {
+    update: whole((ch = {}) => {
       const s = load();
       let p = find(ch.name);
       if (!p) {
@@ -117,9 +124,9 @@ function createProductStore({ file, now = () => Date.now() } = {}) {
       p.updated = new Date(now()).toISOString().slice(0, 10);
       save();
       return { ok: true, product: view(p), on_screen: p.on };
-    },
+    }),
     // The short "do first" list: replace it, or tick one off.
-    first({ items, done, undone } = {}) {
+    first: whole(({ items, done, undone } = {}) => {
       const s = load();
       if (items !== undefined && items !== null) {
         const list = (Array.isArray(items) ? items : String(items).split(/\n|\s*\|\s*/)).map((x) => clip(x)).filter(Boolean);
@@ -135,7 +142,7 @@ function createProductStore({ file, now = () => Date.now() } = {}) {
       }
       save();
       return { ok: true, do_first: s.first.map((t, i) => ({ n: i + 1, ...t })) };
-    },
+    }),
     replaceAll(snap) {
       if (!snap || !Array.isArray(snap.products) || !snap.products.length) return { ok: false };
       state = { products: snap.products.map(clean).filter((p) => p.name), first: (snap.first || []).slice(0, MAX_FIRST).map((t) => ({ text: clip(t.text), done: !!t.done })) };

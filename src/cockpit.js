@@ -3,7 +3,9 @@
 // the old panel one click away (the chip in the status bar).
 //
 // It adds to the page, it doesn't replace it: mail, calendar, conversation,
-// voice, speaker and agents are the same elements in both views.
+// who's talking and agents are the same elements in both views. Quick actions,
+// speaker and the conversation are only in the old panel; here his words show
+// under the brain, and the conversation box only for a yes or no.
 //
 // Money: products come WITHOUT amounts. They only arrive through
 // products:money, when Fred asks Hannibal or taps "How is the money?", and go
@@ -170,12 +172,24 @@ export function initCockpit({ ask }) {
   api.onProductsMoney && api.onProductsMoney(showMoney);
   setInterval(hello, 60000);
 
+  // ── what was just said, under the brain; gone 15 s after the last word ──
+  let sayTimer = null;
+  function say(text, done, you = false) {
+    const el = $('ckSay');
+    el.firstElementChild.textContent = you && text.length > 160 ? `${text.slice(0, 159)}…` : text;
+    el.className = `ck-say on${you ? ' you' : ''}`;
+    clearTimeout(sayTimer);
+    const fade = () => { if (phase !== 'idle') sayTimer = setTimeout(fade, 3000); else el.classList.remove('on'); };
+    if (done) sayTimer = setTimeout(fade, 15000);
+  }
+
   return {
-    server,
+    server, say,
     phase: (p) => { phase = p; },
     // Fred said something: the amounts go (unless he asked for them), and the
     // product he names gets the frame.
     heard: (text) => {
+      say(text, true, true);
       if (text !== MONEY_ASK) hideMoney();
       const n = namedProduct(text, list.products.map((p) => p.name)); if (n) select(n);
     },

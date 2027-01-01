@@ -24,6 +24,12 @@ assert.ok(s.update({ name: 'NewApp', add: true }).ok);
 for (const bad of ['lots', '', -5, NaN]) assert.strictEqual(s.update({ name: 'VakSynq', monthly: bad }).ok, false, String(bad));
 assert.strictEqual(s.update({ name: 'BedSynq', free_until: '1 July' }).ok, false);
 assert.strictEqual(s.money().per_month_eur, 4500);
+// All or nothing: one bad value and nothing of the change stays.
+const before = JSON.stringify(s.snapshot());
+assert.strictEqual(s.update({ name: 'Housing', monthly: 9999, free_until: 'July' }).ok, false);
+assert.strictEqual(s.update({ name: 'Brand New', add: true, monthly: 'lots' }).ok, false);
+assert.strictEqual(s.first({ items: 'A | B', done: 9 }).ok, false);
+assert.strictEqual(JSON.stringify(s.snapshot()), before);
 // On and off the screen.
 assert.ok(s.update({ name: 'ZeroChat', on_screen: true }).on_screen);
 assert.ok(s.update({ name: 'ZeroChat', on_screen: false }).on_screen === false);

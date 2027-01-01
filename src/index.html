@@ -440,6 +440,7 @@
       <div class="ck-core" id="ckCore"></div>
       <h1 class="ck-hello" id="ckHello"></h1>
       <div class="ck-sub" id="ckSub"></div>
+      <div class="ck-say" id="ckSay" aria-live="polite"><span></span></div>
       <div class="ck-asks" id="ckAsks"></div>
     </div>
     <div class="ck-col right" id="ckRight"></div>
@@ -889,6 +890,7 @@
         convBody.appendChild(curAssistant); trim();
       }
       $('.txt', curAssistant).textContent = text;
+      cockpit.say(text, done);
       if (done) { curAssistant.classList.remove('typing'); curAssistant = null; cockpit.said(text); }
       scroll();
     }
