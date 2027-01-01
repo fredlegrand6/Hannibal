@@ -54,18 +54,29 @@ function listDevices(ffmpeg) {
   });
 }
 
+// If the wanted camera is not there (the OBSBOT is slow to show up after the
+// Mac starts or wakes), the fallback is only kept for recheckMs: the next look
+// after that checks the list again, so Hannibal moves back to the OBSBOT by
+// himself. Before (21 Dec) the fallback was kept all day, nothing streamed from
+// the OBSBOT, and it went to sleep.
 function createCameraPicker({ ffmpeg, want = process.env.HANNIBAL_CAMERA || 'OBSBOT',
-  fallbackIndex = process.env.HANNIBAL_CAMERA_INDEX || '0', list = listDevices, log = console.log } = {}) {
+  fallbackIndex = process.env.HANNIBAL_CAMERA_INDEX || '0', list = listDevices, log = console.log,
+  recheckMs = Number(process.env.HANNIBAL_CAMERA_RECHECK_MS) || 30000, now = () => Date.now() } = {}) {
   let cached = null;
+  let fallback = false;
+  let checkedAt = 0;
+  const byName = String(want || '').trim() && !/^\d+$/.test(String(want).trim());
   async function resolve({ fresh = false } = {}) {
-    if (cached && !fresh) return cached;
+    if (cached && !fresh && !(fallback && now() - checkedAt >= recheckMs)) return cached;
     const devices = await list(ffmpeg);
     const chosen = pickCamera(devices, { want, fallbackIndex });
-    if (chosen !== cached) log(`[vision] camera: ${/^\d+$/.test(chosen) ? `#${chosen}` : chosen}`);
+    checkedAt = now();
+    fallback = byName && /^\d+$/.test(chosen);
+    if (chosen !== cached) log(`[vision] camera: ${/^\d+$/.test(chosen) ? `#${chosen}` : chosen}${fallback ? ` (no "${want}" camera yet, checking again in ${Math.round(recheckMs / 1000)} s)` : ''}`);
     cached = chosen;
     return cached;
   }
-  return { resolve };
+  return { resolve, fallback: () => fallback };
 }
 
-module.exports = { parseVideoDevices, pickCamera, createCameraPicker };
+module.exports = { parseVideoDevices, pickCamera, listDevices, createCameraPicker };

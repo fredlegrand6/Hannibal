@@ -40,5 +40,15 @@ const t = (name, fn) => Promise.resolve().then(fn).then(() => { n++; console.log
     await p.resolve({ fresh: true });
     assert.strictEqual(calls, 2);
   });
+  await t('a fallback is re-checked, so the OBSBOT is picked up once it shows', async () => {
+    let t0 = 0; let devices = [{ index: 0, name: 'Camera MacBook Pro' }];
+    const p = createCameraPicker({ list: async () => devices, log: () => {}, recheckMs: 30000, now: () => t0 });
+    assert.strictEqual(await p.resolve(), '0');
+    assert.strictEqual(p.fallback(), true);
+    devices = parseVideoDevices(LIST);
+    t0 = 10000; assert.strictEqual(await p.resolve(), '0');          // too soon: cached
+    t0 = 31000; assert.strictEqual(await p.resolve(), 'OBSBOT Tiny 3 StreamCamera');
+    assert.strictEqual(p.fallback(), false);
+  });
   console.log(`\n${n} passed`);
 })();
