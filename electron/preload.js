@@ -59,6 +59,13 @@ contextBridge.exposeInMainWorld('hannibal', {
   claudeSaid: (text) => ipcRenderer.invoke('llm:said', text), // a line Hannibal spoke on his own (src/remark-memory.js)
   config: () => ipcRenderer.invoke('voice:config'),         // -> { whisperUrl, ollamaUrl, ollamaModel, ... }
   capture: (kind) => ipcRenderer.invoke('voice:capture', kind), // 'screen'|'camera' -> { ok, b64 }
+  // products on the main screen (services/products.js); amounts only when asked
+  productsList: () => ipcRenderer.invoke('products:list'),
+  productsMoney: () => ipcRenderer.invoke('products:money'),
+  productsUpdate: (changes) => ipcRenderer.invoke('products:update', changes),
+  productsFirst: (changes) => ipcRenderer.invoke('products:first', changes),
+  onProductsChanged: (cb) => ipcRenderer.on('products:changed', (_e, list) => cb(list)),
+  onProductsMoney: (cb) => ipcRenderer.on('products:money-shown', (_e, money) => cb(money)),
   systemMetrics: () => ipcRenderer.invoke('system:metrics'),    // -> { ok, gpu, mem, cpu, net }
   calendarEvents: () => ipcRenderer.invoke('calendar:events'),  // -> { ok, events:[{time,title,day,allDay}] }
   mailInbox: () => ipcRenderer.invoke('mail:inbox'),            // -> { ok, unread, messages:[{from,subject,time,unread,uid}] }
