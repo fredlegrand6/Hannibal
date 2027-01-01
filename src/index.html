@@ -410,6 +410,7 @@
   ::-webkit-scrollbar-thumb { background: rgba(0,229,255,0.2); border-radius: 3px; }
   ::-webkit-scrollbar-track { background: transparent; }
 </style>
+<link rel="stylesheet" href="./cockpit.css" />
 </head>
 <body>
   <div class="fx"></div>
@@ -418,14 +419,31 @@
   <div class="status-bar">
     <div class="left">HANNIBAL · COMMAND CENTER</div>
     <div class="right">
+      <button class="view-chip" id="viewChip" type="button">OLD PANEL</button>
       <span class="weather" id="weather">ABCOUDE <b>—°</b> · LOADING</span>
       <span class="watch-chip" id="watchChip" title="Continuous awareness — Hannibal watches your screen and speaks up only if you seem stuck. Click to toggle."><span class="eye"></span><span id="watchLabel">WATCH OFF</span></span>
       <span>MEM <b id="memCount" data-count="5647">0</b></span>
       <span>UP <b id="uptime">47d</b></span>
       <span class="state" id="stateLabel">IDLE</span>
       <span class="time" id="clock">--:--:--</span>
-      <span class="gex"><span class="dot"></span>GEX131</span>
+      <span class="gex" id="gexChip"><span class="dot"></span>GEX131</span>
     </div>
+  </div>
+
+  <!-- ── MAIN SCREEN (src/cockpit.js): server strip, products around the brain.
+       The rails, the brain and the conversation below are shared with the old panel. ── -->
+  <section class="srv" id="srv" aria-label="Server health"></section>
+  <div class="cockpit" id="cockpit">
+    <canvas class="hud" id="hud" aria-hidden="true"></canvas>
+    <div class="ck-col left" id="ckLeft"></div>
+    <div class="ck-mid">
+      <div class="ck-core" id="ckCore"></div>
+      <h1 class="ck-hello" id="ckHello"></h1>
+      <div class="ck-sub" id="ckSub"></div>
+      <div class="ck-say" id="ckSay" aria-live="polite"><span></span></div>
+      <div class="ck-asks" id="ckAsks"></div>
+    </div>
+    <div class="ck-col right" id="ckRight"></div>
   </div>
 
   <!-- ── LEFT RAIL ── -->
@@ -449,7 +467,7 @@
   <!-- ── RIGHT RAIL ── -->
   <div class="rail right" id="railRight">
     <div class="panel system">
-      <div class="panel-h">SYSTEM <span style="font-family:var(--mono);font-size:10px;color:var(--green)">GEX131 ONLINE</span></div>
+      <div class="panel-h">SYSTEM <span style="font-family:var(--mono);font-size:10px;color:var(--muted)" id="sysOnline">GEX131</span></div>
       <div class="panel-body">
         <div class="gauges">
           <div class="gauge">
@@ -550,10 +568,12 @@
   <script src="./barge-in.js"></script>
   <script src="./voice-player.js"></script>
   <script src="./drive-stop.js"></script>
+  <script src="./hud.js"></script>
   <script type="module">
     import { initNeuralBrain } from './neural-brain.js';
     import { initVoice } from './voice-controller.js';
     import { initAgents } from './agents-panel.js';
+    import { initCockpit } from './cockpit.js';
 
     // ── helpers ───────────────────────────────────────────────────────────
     const $  = (s, r = document) => r.querySelector(s);
@@ -590,6 +610,10 @@
     $$('.bar > i').forEach((b) => requestAnimationFrame(() => { b.style.width = b.dataset.w + '%'; }));
 
     const flash = (panel) => { panel.classList.remove('flash'); void panel.offsetWidth; panel.classList.add('flash'); };
+
+    // ── MAIN SCREEN ───────────────────────────────────────────────────────
+    let voice = null;   // set when the voice pipeline is up
+    const cockpit = initCockpit({ ask: (text) => { if (voice) voice.submitText(text); else console.warn('[hannibal] voice not ready'); } });
 
     // ── REAL MAIL (Outlook via main process) ─────────────────────────────
     const mailList = $('#mailList');
@@ -762,6 +786,7 @@
       let m; try { m = await window.hannibal.systemMetrics(); } catch { return; }
       if (!m || !m.ok) {
         $('#vGpu').textContent = $('#vVram').textContent = 'ssh error';
+        reflectServer({ ok: false });
         return;
       }
       // RAM (system memory — where Ollama inference actually lives)
@@ -772,14 +797,17 @@
       $('#bMem').style.width = ramPct.toFixed(0) + '%';
 
       // CPU% and NET rate need a previous sample
+      let cpu = null, net = null;
       if (last) {
         const dTotal = m.cpu.total - last.cpu.total, dBusy = m.cpu.busy - last.cpu.busy;
         const cpuPct = dTotal > 0 ? (dBusy / dTotal) * 100 : 0;
+        cpu = cpuPct;
         setArc($('#arcCpu'), cpuPct);
         $('#vCpu').textContent = Math.round(cpuPct);
 
         const dt = (m.ts - last.ts) / 1000;
         const mbps = dt > 0 ? ((m.net.rx - last.net.rx) + (m.net.tx - last.net.tx)) / 1e6 / dt : 0;
+        net = mbps >= 0 ? mbps : 0;
         $('#vNet').textContent = (mbps >= 0 ? mbps : 0).toFixed(1) + ' MB/s';
       }
       last = m;
@@ -797,6 +825,16 @@
         $('#vVram').textContent = 'offline';
       }
       flash($('.panel.system'));
+      reflectServer({ ok: true, cpu, net, ram: m.mem, ramPct, gpu: m.gpu, uptime: m.uptime });
+    }
+    // The server strip on the main screen, and the two places that used to say
+    // "online" whatever happened.
+    function reflectServer(s) {
+      $('#gexChip').classList.toggle('down', !s.ok);
+      const on = $('#sysOnline');
+      on.textContent = s.ok ? 'GEX131 ONLINE' : 'GEX131 NOT REACHABLE';
+      on.style.color = s.ok ? 'var(--green)' : 'var(--alert)';
+      cockpit.server(s);
     }
     // first paint fast (now + 2s for the CPU/NET delta), then steady cadence
     pollMetrics();
@@ -820,6 +858,7 @@
     function applyState(state) { brain.setState(state); reflectPhase(state); }
     function reflectPhase(p) {
       const s = String(p).toUpperCase();
+      cockpit.phase(p);
       stateLabel.textContent = s;
       const active = p !== 'idle';
       convo.classList.toggle('active', active);
@@ -837,7 +876,7 @@
     const scroll = () => { convBody.scrollTop = convBody.scrollHeight; };
 
     function addUser(text) {
-      clearHint();
+      clearHint(); cockpit.heard(text);
       const d = document.createElement('div'); d.className = 'line user';
       d.innerHTML = `<span class="who">FRED</span>${esc(text)}`;
       convBody.appendChild(d); curAssistant = null; trim(); scroll();
@@ -851,7 +890,8 @@
         convBody.appendChild(curAssistant); trim();
       }
       $('.txt', curAssistant).textContent = text;
-      if (done) { curAssistant.classList.remove('typing'); curAssistant = null; }
+      cockpit.say(text, done);
+      if (done) { curAssistant.classList.remove('typing'); curAssistant = null; cockpit.said(text); }
       scroll();
     }
 
@@ -921,7 +961,6 @@
     });
 
     // ── VOICE PIPELINE ────────────────────────────────────────────────────
-    let voice = null;
     initVoice(brain, { onPhase: reflectPhase, onUser: addUser, onAssistant: setAssistant, onModel: showModel, onConfirm: showConfirm, onWatching: reflectWatching })
       .then((v) => { voice = v; console.log('[hannibal] voice pipeline ready'); })
       .catch((e) => console.warn('[hannibal] voice init failed', e));

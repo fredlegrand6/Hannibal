@@ -260,6 +260,17 @@ ipc.handle('lessons:skip', (_e, items) => lessonTools.skip({ items }));
 ipc.handle('lessons:propose', (_e, lesson, text, why) => lessonTools.propose({ lesson, text, why }));
 ipc.handle('lessons:forget', (_e, query) => lessonTools.forget({ query }));
 
+// ── products (services/products.js): what Fred sells, master copy ──
+// Asked and updated from the phone, Telegram or the desk; every change goes
+// down to the desk's main screen.
+const { createProductStore, updateArgs, firstArgs } = require(path.join(SERVICES, 'products'));
+const products = createProductStore({ file: path.join(CFG.dataDir, 'products.json') });
+const productsChanged = (r) => { if (r && r.ok && hub) hub.notify('products', { products: products.snapshot() }); return r; };
+ipc.handle('products:list', () => products.list());
+ipc.handle('products:money', () => products.money());
+ipc.handle('products:update', (_e, ...args) => productsChanged(products.update(updateArgs(...args))));
+ipc.handle('products:first', (_e, ...args) => productsChanged(products.first(firstArgs(...args))));
+
 // ── nightly reflection (services/reflection.js): Hannibal thinks, read-only ──
 // At HANNIBAL_REFLECT_TIME (03:00 Fred's time; HANNIBAL_REFLECT=0 = off), and on
 // "reflect now". No tools in that call: it can only write text back.
@@ -526,6 +537,10 @@ if (process.env.BODY_LINK_TOKEN) {
         'journal.add': ({ episodes } = {}) => { journal.merge(episodes); return { ok: true }; },
         // Threads: by id, the newer update wins; the desk gets them all back.
         'threads.sync': ({ threads: list } = {}) => { const n = threads.merge(list); if (n) console.log(`[body] threads: ${n} from the desk`); return { threads: threads.all() }; },
+        // Products: the desk shows a copy, the changes are made here.
+        'products.sync': () => ({ products: products.snapshot() }),
+        'products.update': (changes) => ({ result: productsChanged(products.update(changes || {})), products: products.snapshot() }),
+        'products.first': (changes) => ({ result: productsChanged(products.first(changes || {})), products: products.snapshot() }),
         // Nudges: which ones were already said, on either side.
         'nudge.said': ({ keys } = {}) => ({ added: nudger.markSaid(keys) }),
         'nudge.sync': ({ keys } = {}) => { nudger.markSaid(keys); return { keys: nudger.said() }; },

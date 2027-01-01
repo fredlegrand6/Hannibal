@@ -205,6 +205,12 @@ const { createLessonStore } = require('./services/lessons');
 const deskLessons = createLessonStore({ file: path.join(path.dirname(deskFacts.file), 'lessons.json'), seed: false });
 claudeBrain.setLessons(deskLessons);
 const applyServerLessons = (snap) => { if (snap && deskLessons.replaceAll(snap).ok) console.log('[body] lessons in sync with the server'); };
+// Products (services/products.js): what Fred sells, for the main screen and for
+// "what is stuck?". The server has the master; the desk keeps a copy to show.
+const { createProductStore, updateArgs, firstArgs } = require('./services/products');
+const deskProducts = createProductStore({ file: path.join(path.dirname(deskFacts.file), 'products.json') });
+const toScreen = (channel, data) => { try { if (win && !win.isDestroyed()) win.webContents.send(channel, data); } catch (_) {} };
+const applyServerProducts = (snap) => { if (snap && deskProducts.replaceAll(snap).ok) toScreen('products:changed', deskProducts.list()); };
 // Saved facts by meaning (only the core rides in every prompt; the rest come when they match).
 deskFacts.setEmbed((t) => sharedMemory().embed(t));
 // Tokens and dollars per model per day (token-meter.js); "how much did you cost today?"
@@ -610,6 +616,16 @@ ipcMain.handle('lessons:keep', (_e, items, text, kind) => lessonsVia('lessons.ke
 ipcMain.handle('lessons:skip', (_e, items) => lessonsVia('lessons.skip', { items }));
 ipcMain.handle('lessons:propose', (_e, lesson, text, why) => lessonsVia('lessons.propose', { lesson, text, why }));
 ipcMain.handle('lessons:forget', (_e, query) => lessonsVia('lessons.forget', { query }));
+// Products: reading uses the desk's copy, every change goes to the server.
+// Amounts only reach the screen through products:money, so only when Fred asks.
+const productsVia = (method, params) => viaServer(method, params).then((r) => {
+  if (r && r.products) { applyServerProducts(r.products); return r.result; }
+  return r;
+});
+ipcMain.handle('products:list', () => deskProducts.list());
+ipcMain.handle('products:money', () => { const r = deskProducts.money(); toScreen('products:money-shown', r); return r; });
+ipcMain.handle('products:update', (_e, ...args) => productsVia('products.update', updateArgs(...args)));
+ipcMain.handle('products:first', (_e, ...args) => productsVia('products.first', firstArgs(...args)));
 // Hannibal's nightly reflections live on the server (services/reflection.js).
 ipcMain.handle('reflections:latest', (_e, day) => viaServer('reflections.latest', { day }));
 // Automatic thread changes (server, services/thread-checker.js): "why did you close X?"
@@ -1517,6 +1533,8 @@ function startBodyLink() {
         const got = deskJournal.merge(j && j.episodes);
         const ls = await bodyLink.request('lessons.sync', {}).catch(() => null);
         applyServerLessons(ls && ls.lessons);
+        const pr = await bodyLink.request('products.sync', {}).catch(() => null);   // an older server doesn't know it yet
+        applyServerProducts(pr && pr.products);
         const th = await bodyLink.request('threads.sync', { threads: deskThreads.all() }).catch(() => null);
         if (th && th.threads) deskThreads.merge(th.threads);
         console.log(`[body] diary in sync with the server (${deskJournal.size} conversations${got ? `, ${got} new from the phone` : ''})`);
@@ -1527,6 +1545,7 @@ function startBodyLink() {
       if (name === 'journal') deskJournal.merge(data && data.episodes);
       if (name === 'threads') deskThreads.merge(data && data.threads);
       if (name === 'lessons') applyServerLessons(data && data.lessons);
+      if (name === 'products') applyServerProducts(data && data.products);
     })
     .on('close', () => { if (wasLinked) console.warn('[body] link to the server dropped, reconnecting'); wasLinked = false; })
     .on('error', () => {});   // routine connect errors while offline; the reconnect loop handles them
